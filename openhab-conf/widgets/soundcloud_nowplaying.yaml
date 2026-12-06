@@ -546,46 +546,83 @@ slots:
                       width: 30px
                       text-align: right
                       font-size: 13px
-          # Selected Chromecast (tap to open the device list)
-          - component: oh-repeater
+          # Chromecast dropdown
+          - component: div
             config:
-              for: c
-              sourceType: itemsWithTags
-              itemTags: =props.chromecastTag || 'Chromecast'
-              filter: loop.c.name === @@props.targetItem
-              fragment: true
+              style:
+                display: flex
+                width: 100%
+                align-items: center
+                gap: 10px
+                margin-top: 10px
             slots:
               default:
+                - component: f7-icon
+                  config:
+                    f7: tv_music_note
+                    size: 20
+                    style:
+                      color: white
+                      flex: none
                 - component: oh-link
                   config:
-                    class:
-                      - sc-chip
-                    iconF7: "=vars.showCast ? 'chevron_down' : 'tv_music_note'"
-                    iconSize: 16
-                    text: =loop.c.label
                     action: variable
                     actionVariable: showCast
                     actionVariableValue: =!vars.showCast
-          - component: oh-link
-            config:
-              visible: "=['NULL', 'UNDEF', ''].includes('' + @@props.targetItem)"
-              class:
-                - sc-chip
-              iconF7: tv_music_note
-              iconSize: 16
-              text: "=dayjs.locale().indexOf('de') === 0 ? 'Chromecast wählen' : 'Select Chromecast'"
-              action: variable
-              actionVariable: showCast
-              actionVariableValue: =!vars.showCast
+                    style:
+                      display: flex
+                      flex: 1
+                      align-items: center
+                      gap: 8px
+                      padding: 8px 12px
+                      border-radius: 10px
+                      background: rgba(255,255,255,0.12)
+                      border: 1px solid rgba(255,255,255,0.3)
+                      color: white !important
+                      font-size: 14px
+                      cursor: pointer
+                  slots:
+                    default:
+                      - component: oh-repeater
+                        config:
+                          for: c
+                          sourceType: itemsWithTags
+                          itemTags: =props.chromecastTag || 'Chromecast'
+                          filter: loop.c.name === ('' + @@props.targetItem)
+                          fragment: true
+                        slots:
+                          default:
+                            - component: span
+                              config:
+                                content: =loop.c.label
+                                style:
+                                  flex: 1
+                      - component: span
+                        config:
+                          visible: "=['NULL', 'UNDEF', ''].includes('' + @@props.targetItem)"
+                          content: "=dayjs.locale().indexOf('de') === 0 ? 'Gerät wählen …' : 'Select device …'"
+                          style:
+                            flex: 1
+                            opacity: 0.6
+                      - component: f7-icon
+                        config:
+                          f7: "=vars.showCast ? 'chevron_up' : 'chevron_down'"
+                          size: 14
+          # Chromecast device list
           - component: div
             config:
               visible: =vars.showCast === true
               style:
                 display: flex
-                flex-wrap: wrap
-                justify-content: center
-                gap: 8px
-                padding-top: 6px
+                flex-direction: column
+                width: 100%
+                gap: 2px
+                margin-top: 4px
+                padding: 4px
+                border-radius: 10px
+                background: rgba(0,0,0,0.4)
+                border: 1px solid rgba(255,255,255,0.15)
+                overflow: hidden
             slots:
               default:
                 - component: oh-repeater
@@ -599,6 +636,8 @@ slots:
                       - component: oh-link
                         config:
                           class: "=loop.c.name === @@props.targetItem ? 'sc-chip sc-sel' : 'sc-chip'"
+                          iconF7: "=loop.c.name === @@props.targetItem ? 'checkmark_circle_fill' : 'circle'"
+                          iconSize: 18
                           text: =loop.c.label
                           action: command
                           actionItem: =props.targetItem

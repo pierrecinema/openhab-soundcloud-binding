@@ -59,7 +59,7 @@ openHAB detects and loads the bundle automatically — no restart needed. Check 
 2. Click **+** and paste the content of [`soundcloud_nowplaying.yaml`](openhab-conf/widgets/soundcloud_nowplaying.yaml) (also in the release assets)
 3. Save
 
-The now-playing card: background follows the cover colours, scrolling title, search panel, seekable progress bar, Chromecast chips. Its texts follow the openHAB language (German or English — Settings → Regional Settings → Language).
+The now-playing card: background follows the cover colours, scrolling title, search panel, seekable progress bar, Chromecast dropdown below the volume slider. Its texts follow the openHAB language (German or English — Settings → Regional Settings → Language).
 
 ### 3. Build from source (optional)
 
@@ -137,7 +137,7 @@ String   SC_Results       "Results [%s]"      { channel="soundcloud:account:myac
 The binding controls your Chromecasts through the items of the **Chromecast binding**. For every Chromecast you want to use:
 
 1. Link its `playuri`, `control`, `stop`, `volume` and `mute` channels to items
-2. Tag the `playuri` item with `Chromecast` — it appears as a chip in the widgets
+2. Tag the `playuri` item with `Chromecast` — it appears in the device dropdown of the widget
 
 ```
 String Wohnzimmer_PlayURI "Wohnzimmer" [ "Chromecast" ] { channel="chromecast:chromecast:abc123:playuri" }
@@ -147,7 +147,7 @@ Dimmer Wohnzimmer_Volume  "Wohnzimmer Volume"           { channel="chromecast:ch
 Switch Wohnzimmer_Mute    "Wohnzimmer Mute"             { channel="chromecast:chromecast:abc123:mute" }
 ```
 
-Selecting a chip writes the name of the `playuri` item to `player#chromecast-target`. The binding finds the other items of that Chromecast through the channel links.
+Selecting a device writes the name of the `playuri` item to `player#chromecast-target`. The binding finds the other items of that Chromecast through the channel links.
 
 ---
 
@@ -155,7 +155,7 @@ Selecting a chip writes the name of the `playuri` item to `player#chromecast-tar
 
 ### Widget properties (`soundcloud_nowplaying`)
 
-The blurred cover fills the background, long titles scroll, the search opens from the magnifier icon (Enter or ✓ searches, tapping a result loads and plays it), the progress bar is seekable and the selected Chromecast is shown as a chip — tap it to pick another device.
+The blurred cover fills the background, long titles scroll, the search opens from the magnifier icon (Enter or ✓ searches, tapping a result loads and plays it), the progress bar is seekable and the selected Chromecast is shown in a dropdown below the volume slider — tap it to pick another device. If you placed an older widget on your pages, check that the property is called `targetItem` (formerly `chromecastTargetItem`) and that `volumeItem` / `muteItem` are set.
 
 | Property | Required | Item |
 |----------|----------|------|
