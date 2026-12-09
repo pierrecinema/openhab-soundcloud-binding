@@ -761,6 +761,42 @@ public class SoundCloudHandler extends BaseThingHandler {
             return;
         }
 
+        SoundCloudTrack track = currentTrack;
+        SoundCloudApiClient client = apiClient;
+        if (track == null || client == null) {
+            logger.debug("Seek: kein aktueller Stream");
+            return;
+        }
+
+        elapsedSeconds = (int) target;
+        updateState(CHANNEL_ELAPSED_TIME, new DecimalType(elapsedSeconds));
+        scheduler.submit(() -> sendSeek(client, track.id, target));
+    }
+
+    private void sendSeek(SoundCloudApiClient client, long trackId, long target) {
+        // Die signierten Stream-URLs laufen nach rund einer Stunde ab (SoundCloud antwortet dann mit 403),
+        // daher vor jedem Sprung neu auflösen.
+        try {
+            SoundCloudTrack fresh = client.getTrackV2(trackId);
+            String progressiveUrl = null;
+            try {
+                progressiveUrl = client.resolveProgressiveUrlV2(fresh);
+            } catch (Exception e) {
+                logger.debug("Progressive URL nicht verfügbar: {}", e.getMessage());
+            }
+            String streamUrl = client.resolveStreamUrlV2(fresh);
+            SoundCloudTrack track = currentTrack;
+            if (track == null || track.id != trackId) {
+                return; // inzwischen wurde ein anderer Titel gestartet
+            }
+            currentProgressiveUrl = progressiveUrl;
+            if (streamUrl != null) {
+                currentStreamUrl = streamUrl;
+            }
+        } catch (Exception e) {
+            logger.warn("Seek: keine neue Stream-URL für Track {}: {}", trackId, e.getMessage());
+        }
+
         String seekUrl = currentProgressiveUrl;
         String seekType = "mp3";
         if (seekUrl == null || seekUrl.isEmpty()) {
@@ -782,13 +818,8 @@ public class SoundCloudHandler extends BaseThingHandler {
                 + "&from=" + target
                 + "&type=" + seekType;
 
-        logger.info("Seek: {}s → {}s — {}-Proxy an {}", elapsedSeconds, target, seekType, config.playUriItem);
-
-        // Router-Regel leitet das Play-URI-Item an das aktive Chromecast-Play-URI-Item weiter
+        logger.info("Seek: {}s — {}-Proxy", target, seekType);
         sendToChromecast(proxyUrl);
-
-        elapsedSeconds = (int) target;
-        updateState(CHANNEL_ELAPSED_TIME, new DecimalType(elapsedSeconds));
     }
 
     private String extractOrigin(String uri) {
