@@ -177,6 +177,10 @@ The blurred cover fills the background, long titles scroll, the search opens fro
 
 The progress bar of `soundcloud_nowplaying` works in percent. To seek with it, create a `Number SC_SeekPct` item, set it as `seekPctItem` and add a rule with an **Item State Change** trigger on `SC_Elapsed` and an **Item Command** trigger on `SC_SeekPct`, using [`openhab-conf/rules/soundcloud_seek_sync.js`](openhab-conf/rules/soundcloud_seek_sync.js). Without it, the progress bar is display-only.
 
+### Chromecast switch rule (optional)
+
+By default, picking another Chromecast only changes the target for the next track. To make the music follow you, add a rule with an **Item State Change** trigger on `SC_CCTarget`, using [`openhab-conf/rules/soundcloud_cast_switch.js`](openhab-conf/rules/soundcloud_cast_switch.js). It stops the old Chromecast and continues on the new one at the same position. It needs the `SC_State` and `SC_Elapsed` items from the item example above.
+
 ---
 
 ## Channel reference
