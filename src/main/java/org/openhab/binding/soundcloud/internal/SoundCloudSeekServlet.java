@@ -13,12 +13,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
-import jakarta.servlet.ServletException;
-import jakarta.servlet.http.HttpServlet;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
+import org.openhab.binding.soundcloud.internal.servlet.Exchange;
+import org.openhab.binding.soundcloud.internal.servlet.RequestHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -34,9 +32,8 @@ import org.slf4j.LoggerFactory;
  * im Pfad hilft ihm, das Format zu erkennen.
  */
 @NonNullByDefault
-public class SoundCloudSeekServlet extends HttpServlet {
+public class SoundCloudSeekServlet implements RequestHandler {
 
-    private static final long serialVersionUID = 2L;
     private static final int BYTES_PER_SECOND_128KBPS = 16000; // 128 kbps CBR
     private static final int STREAM_BUFFER_SIZE = 8192;
 
@@ -51,13 +48,12 @@ public class SoundCloudSeekServlet extends HttpServlet {
     }
 
     @Override
-    protected void doOptions(HttpServletRequest req, HttpServletResponse resp)
-            throws ServletException, IOException {
+    public void options(Exchange resp) throws IOException {
         addCorsHeaders(resp);
-        resp.setStatus(HttpServletResponse.SC_NO_CONTENT);
+        resp.setStatus(204);
     }
 
-    private static void addCorsHeaders(HttpServletResponse resp) {
+    private static void addCorsHeaders(Exchange resp) {
         resp.setHeader("Access-Control-Allow-Origin", "*");
         resp.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
         resp.setHeader("Access-Control-Allow-Headers", "Range, Content-Type");
@@ -65,12 +61,11 @@ public class SoundCloudSeekServlet extends HttpServlet {
     }
 
     @Override
-    protected void doGet(HttpServletRequest req, HttpServletResponse resp)
-            throws ServletException, IOException {
+    public void get(Exchange resp) throws IOException {
         addCorsHeaders(resp);
-        String urlParam = req.getParameter("url");
-        String fromParam = req.getParameter("from");
-        String typeParam = req.getParameter("type");
+        String urlParam = resp.getParameter("url");
+        String fromParam = resp.getParameter("from");
+        String typeParam = resp.getParameter("type");
 
         if (urlParam == null || fromParam == null) {
             resp.sendError(400, "Missing url or from parameter");
@@ -97,7 +92,7 @@ public class SoundCloudSeekServlet extends HttpServlet {
     // MP3 Byte-Range Seek
     // -------------------------------------------------------------------------
 
-    private void handleMp3Seek(String progressiveUrl, int fromSeconds, HttpServletResponse resp)
+    private void handleMp3Seek(String progressiveUrl, int fromSeconds, Exchange resp)
             throws IOException {
         long byteOffset = (long) fromSeconds * BYTES_PER_SECOND_128KBPS;
         logger.info("MP3-Seek: {}s → Byte-Offset {}", fromSeconds, byteOffset);
@@ -121,7 +116,7 @@ public class SoundCloudSeekServlet extends HttpServlet {
             }
 
             resp.setContentType("audio/mpeg");
-            resp.setStatus(HttpServletResponse.SC_OK);
+            resp.setStatus(200);
 
             // Content-Length aus der Antwort weitergeben (optional)
             response.headers().firstValue("content-length")
@@ -150,7 +145,7 @@ public class SoundCloudSeekServlet extends HttpServlet {
     // HLS m3u8 Seek (Fallback)
     // -------------------------------------------------------------------------
 
-    private void handleHlsSeek(String m3u8Url, int fromSeconds, HttpServletResponse resp)
+    private void handleHlsSeek(String m3u8Url, int fromSeconds, Exchange resp)
             throws IOException {
         logger.info("HLS-Seek: {}s aus {}", fromSeconds, m3u8Url);
         try {

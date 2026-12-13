@@ -4,19 +4,17 @@ import java.io.IOException;
 import java.io.PrintWriter;
 import java.util.function.Consumer;
 
-import jakarta.servlet.http.HttpServlet;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
+import org.openhab.binding.soundcloud.internal.servlet.Exchange;
+import org.openhab.binding.soundcloud.internal.servlet.RequestHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 @NonNullByDefault
-public class SoundCloudCallbackServlet extends HttpServlet {
+public class SoundCloudCallbackServlet implements RequestHandler {
 
-    private static final long serialVersionUID = 1L;
     private final Logger logger = LoggerFactory.getLogger(SoundCloudCallbackServlet.class);
     private final Consumer<String> onCodeReceived;
 
@@ -25,19 +23,17 @@ public class SoundCloudCallbackServlet extends HttpServlet {
     }
 
     @Override
-    protected void doGet(@Nullable HttpServletRequest req, @Nullable HttpServletResponse resp)
-            throws IOException {
-        if (req == null || resp == null) return;
+    public void get(Exchange exchange) throws IOException {
 
-        String code = req.getParameter("code");
-        String error = req.getParameter("error");
+        String code = exchange.getParameter("code");
+        String error = exchange.getParameter("error");
         logger.debug("OAuth-Callback empfangen — URL: {} QueryString: {} Headers: Referer={}",
-                req.getRequestURL(), req.getQueryString(), req.getHeader("Referer"));
+                exchange.getRequestURL(), exchange.getQueryString(), exchange.getHeader("Referer"));
 
-        resp.setContentType("text/html; charset=utf-8");
-        resp.setStatus(HttpServletResponse.SC_OK);
+        exchange.setContentType("text/html; charset=utf-8");
+        exchange.setStatus(200);
 
-        try (PrintWriter out = resp.getWriter()) {
+        try (PrintWriter out = exchange.getWriter()) {
             if (code != null && !code.isBlank()) {
                 // Code arrived server-side — normal OAuth redirect worked
                 out.println("<html><body style='font-family:sans-serif;text-align:center;margin-top:80px'>"
@@ -77,9 +73,8 @@ public class SoundCloudCallbackServlet extends HttpServlet {
     }
 
     @Override
-    protected void doPost(@Nullable HttpServletRequest req, @Nullable HttpServletResponse resp)
-            throws IOException {
+    public void post(Exchange exchange) throws IOException {
         // Some browsers or proxies may POST instead of GET — handle the same way
-        doGet(req, resp);
+        get(exchange);
     }
 }

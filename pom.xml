@@ -6,7 +6,7 @@
 
     <groupId>org.openhab.binding</groupId>
     <artifactId>org.openhab.binding.soundcloud</artifactId>
-    <version>1.7.0</version>
+    <version>1.7.1</version>
     <packaging>bundle</packaging>
 
     <name>openHAB SoundCloud Binding</name>
@@ -18,7 +18,7 @@
         <maven.compiler.target>17</maven.compiler.target>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <!-- Compile against 4.3.0 (available on Maven Central, API-compatible).
-             Runtime minimum is openHAB 5.3 (Jakarta Servlet 6, Jetty 12) — enforced via Import-Package range. -->
+             One JAR for openHAB 5.0 to 5.3: both servlet APIs are optional imports. -->
         <openhab.version>4.3.0</openhab.version>
     </properties>
 
@@ -91,6 +91,20 @@
             <scope>compile</scope>
         </dependency>
 
+        <!-- Servlet API of openHAB up to 5.2 and the OSGi HTTP service -->
+        <dependency>
+            <groupId>javax.servlet</groupId>
+            <artifactId>javax.servlet-api</artifactId>
+            <version>3.1.0</version>
+            <scope>provided</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.osgi</groupId>
+            <artifactId>org.osgi.service.http</artifactId>
+            <version>1.2.1</version>
+            <scope>provided</scope>
+        </dependency>
+
         <!-- Jakarta Servlet API (provided by openHAB 5.3+: Jetty 12 / Jakarta EE 10) -->
         <dependency>
             <groupId>jakarta.servlet</groupId>
@@ -130,9 +144,11 @@
                         </Export-Package>
                         <Import-Package>
                             org.openhab.core.*;version="[4.0,6)",
+                            org.osgi.service.http.*;resolution:=optional,
                             org.osgi.*;version="[1.0,2)",
                             org.slf4j.*;version="[1.7,3)",
-                            jakarta.servlet.*;version="[6.0,7)",
+                            javax.servlet.*;resolution:=optional;version="[3.1,5)",
+                            jakarta.servlet.*;resolution:=optional;version="[5,7)",
                             *;resolution:=optional
                         </Import-Package>
                         <!-- Process OSGi DS annotations to generate component descriptors -->
