@@ -17,6 +17,7 @@ import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.soundcloud.internal.ChromecastRouter;
 import org.openhab.binding.soundcloud.internal.SoundCloudCallbackServlet;
 import org.openhab.binding.soundcloud.internal.SoundCloudSeekServlet;
+import org.openhab.binding.soundcloud.internal.WhiteboardServlets;
 import org.openhab.binding.soundcloud.internal.api.SoundCloudApiClient;
 import org.openhab.binding.soundcloud.internal.api.SoundCloudOAuthClient;
 import org.openhab.binding.soundcloud.internal.api.dto.SoundCloudPlaylist;
@@ -41,13 +42,14 @@ import org.openhab.core.thing.binding.BaseThingHandler;
 import org.openhab.core.types.Command;
 import org.openhab.core.types.RefreshType;
 import org.openhab.core.types.State;
-import org.osgi.service.http.HttpService;
-import org.osgi.service.http.NamespaceException;
+import org.osgi.framework.ServiceRegistration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+
+import jakarta.servlet.Servlet;
 
 @NonNullByDefault
 public class SoundCloudHandler extends BaseThingHandler {
@@ -62,7 +64,6 @@ public class SoundCloudHandler extends BaseThingHandler {
     private final Logger logger = LoggerFactory.getLogger(SoundCloudHandler.class);
     private final SoundCloudOAuthClient oauthClient = new SoundCloudOAuthClient();
     private final Storage<String> storage;
-    private final HttpService httpService;
     private final EventPublisher eventPublisher;
     private final NetworkAddressService networkAddressService;
     private final ChromecastRouter router;
@@ -76,8 +77,8 @@ public class SoundCloudHandler extends BaseThingHandler {
     private @Nullable String currentProgressiveUrl;
     private @Nullable ScheduledFuture<?> tokenRefreshJob;
     private @Nullable ScheduledFuture<?> progressJob;
-    private boolean servletRegistered = false;
-    private boolean seekServletRegistered = false;
+    private @Nullable ServiceRegistration<Servlet> servletRegistration;
+    private @Nullable ServiceRegistration<Servlet> seekServletRegistration;
     private @Nullable String currentChromecastTarget;
     private String playbackState = "STOPPED";
     private final AtomicInteger searchGeneration = new AtomicInteger(0);
@@ -93,11 +94,10 @@ public class SoundCloudHandler extends BaseThingHandler {
     private String repeatMode = "OFF"; // OFF, TRACK, PLAYLIST
     private List<Integer> shuffleOrder = new ArrayList<>();
 
-    public SoundCloudHandler(Thing thing, StorageService storageService, HttpService httpService,
+    public SoundCloudHandler(Thing thing, StorageService storageService,
             EventPublisher eventPublisher, NetworkAddressService networkAddressService, ChromecastRouter router) {
         super(thing);
         this.storage = storageService.getStorage(thing.getUID().toString());
-        this.httpService = httpService;
         this.eventPublisher = eventPublisher;
         this.networkAddressService = networkAddressService;
         this.router = router;
@@ -142,20 +142,12 @@ public class SoundCloudHandler extends BaseThingHandler {
     }
 
     private void registerServlet(SoundCloudConfiguration config) {
-        if (servletRegistered) return;
+        if (servletRegistration != null) return;
         try {
-            httpService.registerServlet(CALLBACK_PATH,
-                    new SoundCloudCallbackServlet(code -> onCodeReceived(config, code)),
-                    null, null);
-            servletRegistered = true;
+            servletRegistration = WhiteboardServlets.register("soundcloud-callback",
+                    new SoundCloudCallbackServlet(code -> onCodeReceived(config, code)), CALLBACK_PATH);
             String authUrl = oauthClient.buildAuthorizationUrl(config.clientId, config.redirectUri);
             logger.info("SoundCloud Autorisierung erforderlich — öffne im Browser: {}", authUrl);
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "Nicht autorisiert. Öffne im Browser: " + authUrl);
-        } catch (NamespaceException e) {
-            // Servlet already registered (e.g. from a previous init) — just show URL
-            servletRegistered = true;
-            String authUrl = oauthClient.buildAuthorizationUrl(config.clientId, config.redirectUri);
             updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
                     "Nicht autorisiert. Öffne im Browser: " + authUrl);
         } catch (Exception e) {
@@ -165,38 +157,24 @@ public class SoundCloudHandler extends BaseThingHandler {
     }
 
     private void unregisterServlet() {
-        if (servletRegistered) {
-            try {
-                httpService.unregister(CALLBACK_PATH);
-            } catch (Exception e) {
-                logger.debug("Servlet-Deregistrierung: {}", e.getMessage());
-            }
-            servletRegistered = false;
-        }
+        WhiteboardServlets.unregister(servletRegistration);
+        servletRegistration = null;
     }
 
     private void registerSeekServlet() {
-        if (seekServletRegistered) return;
+        if (seekServletRegistration != null) return;
         try {
-            httpService.registerServlet(SEEK_PATH, new SoundCloudSeekServlet(), null, null);
-            seekServletRegistered = true;
+            seekServletRegistration = WhiteboardServlets.register("soundcloud-seek", new SoundCloudSeekServlet(),
+                    SEEK_PATH, SEEK_PATH + "/*");
             logger.debug("Seek-Servlet registriert unter {}", SEEK_PATH);
-        } catch (NamespaceException e) {
-            seekServletRegistered = true; // bereits registriert
         } catch (Exception e) {
             logger.warn("Seek-Servlet konnte nicht registriert werden: {}", e.getMessage());
         }
     }
 
     private void unregisterSeekServlet() {
-        if (seekServletRegistered) {
-            try {
-                httpService.unregister(SEEK_PATH);
-            } catch (Exception e) {
-                logger.debug("Seek-Servlet-Deregistrierung: {}", e.getMessage());
-            }
-            seekServletRegistered = false;
-        }
+        WhiteboardServlets.unregister(seekServletRegistration);
+        seekServletRegistration = null;
     }
 
     private void onCodeReceived(SoundCloudConfiguration config, String code) {

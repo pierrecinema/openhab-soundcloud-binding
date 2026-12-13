@@ -4,12 +4,12 @@
 A community binding that connects openHAB to SoundCloud.  
 Search tracks, view cover art and stream audio directly to a Chromecast — all from a single MainUI widget.
 
-> **Status: Beta (v1.6.2)** — core features are working. Feedback welcome in the openHAB community forum.
+> **Status: Beta (v1.7.0)** — core features are working. Feedback welcome in the openHAB community forum.
 > https://community.openhab.org/t/openhab-soundcloud-binding-new/169324/2
 
 ---
 
-## Features (v1.6.2)
+## Features (v1.7.0)
 
 - **Search** tracks by keyword — results appear instantly in the widget list
 - **Cover art** at 500 × 500 px displayed alongside title and artist
@@ -34,7 +34,7 @@ Search tracks, view cover art and stream audio directly to a Chromecast — all 
 
 | Requirement | Notes |
 |-------------|-------|
-| openHAB **5.1.3 or newer** | older versions are not supported |
+| openHAB **5.3 or newer** | v1.7.0 uses Jakarta Servlet 6 / Jetty 12 and does not start on older versions. On openHAB 5.0 – 5.2 use [v1.6.2](https://github.com/pierrecinema/openhab-soundcloud-binding/releases/tag/v1.6.2) |
 | Java 21+ | bundled with openHAB 5.x |
 | SoundCloud API credentials | every user registers their own app at [soundcloud.com/you/apps](https://soundcloud.com/you/apps) and gets their own Client ID and Client Secret — free for personal/home use |
 | openHAB Chromecast Binding | required for playback |
@@ -47,7 +47,7 @@ No rule engine and no JavaScript Scripting add-on are needed (since v1.6.0).
 
 ### 1. Download the JAR
 
-Download `org.openhab.binding.soundcloud-1.6.2.jar` from the [latest release](https://github.com/pierrecinema/openhab-soundcloud-binding/releases/latest) and copy it to your openHAB `addons/` folder. **Remove older versions of the JAR first.**
+Download `org.openhab.binding.soundcloud-1.7.0.jar` from the [latest release](https://github.com/pierrecinema/openhab-soundcloud-binding/releases/latest) and copy it to your openHAB `addons/` folder. **Remove older versions of the JAR first.**
 
 openHAB detects and loads the bundle automatically — no restart needed. Check **Settings → Bindings** to confirm it appears.
 
@@ -67,7 +67,7 @@ The now-playing card: background follows the cover colours, scrolling title, sea
 git clone https://github.com/pierrecinema/openhab-soundcloud-binding.git
 cd openhab-soundcloud-binding
 mvn clean package -DskipTests
-# copy target/org.openhab.binding.soundcloud-1.6.2.jar to your addons/ folder (remove older versions first)
+# copy target/org.openhab.binding.soundcloud-1.7.0.jar to your addons/ folder (remove older versions first)
 ```
 
 ---
@@ -238,7 +238,8 @@ The old rule scripts stay in [`openhab-conf/rules`](openhab-conf/rules) for refe
 | v1.5.7  | ✅ done | Binding sends new tracks to the Chromecast itself; Stop keeps the track; HLS seek fix (CORS); new `soundcloud_nowplaying` widget |
 | v1.6.1  | ✅ done | Chromecast routing inside the binding: `volume` / `mute` channels mirrored from the device, pause / play / stop via `playback-state`, retry after cast-app launch — no rules or proxy items needed |
 | v1.6.2  | ✅ done | Seek fetches a fresh stream URL first (signed URLs expire after about an hour, SoundCloud then answers 403) |
-| v1.7.x  | planned | Likes / stream feed — browse your own liked tracks |
+| v1.7.0  | ✅ done | openHAB 5.3 build: Jakarta Servlet 6 / Jetty 12, servlets registered through the OSGi HTTP Whiteboard (no behaviour change). Requires openHAB 5.3 or newer |
+| v1.8.x  | planned | Likes / stream feed — browse your own liked tracks |
 | v2.0.0  | planned | Submit to openHAB add-ons repository |
 
 ---

@@ -20,7 +20,6 @@ import org.openhab.core.thing.link.ItemChannelLinkRegistry;
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
 import org.osgi.service.component.annotations.Reference;
-import org.osgi.service.http.HttpService;
 
 @Component(service = ThingHandlerFactory.class)
 @NonNullByDefault
@@ -29,7 +28,6 @@ public class SoundCloudHandlerFactory extends BaseThingHandlerFactory {
     private static final Set<ThingTypeUID> SUPPORTED_THING_TYPES = Set.of(THING_TYPE_ACCOUNT);
 
     private final StorageService storageService;
-    private final HttpService httpService;
     private final EventPublisher eventPublisher;
     private final NetworkAddressService networkAddressService;
     private final ItemChannelLinkRegistry linkRegistry;
@@ -37,13 +35,11 @@ public class SoundCloudHandlerFactory extends BaseThingHandlerFactory {
 
     @Activate
     public SoundCloudHandlerFactory(@Reference StorageService storageService,
-            @Reference HttpService httpService,
             @Reference EventPublisher eventPublisher,
             @Reference NetworkAddressService networkAddressService,
             @Reference ItemChannelLinkRegistry linkRegistry,
             @Reference ItemRegistry itemRegistry) {
         this.storageService = storageService;
-        this.httpService = httpService;
         this.eventPublisher = eventPublisher;
         this.networkAddressService = networkAddressService;
         this.linkRegistry = linkRegistry;
@@ -58,7 +54,7 @@ public class SoundCloudHandlerFactory extends BaseThingHandlerFactory {
     @Override
     protected @Nullable ThingHandler createHandler(Thing thing) {
         if (THING_TYPE_ACCOUNT.equals(thing.getThingTypeUID())) {
-            return new SoundCloudHandler(thing, storageService, httpService, eventPublisher, networkAddressService,
+            return new SoundCloudHandler(thing, storageService, eventPublisher, networkAddressService,
                     new ChromecastRouter(linkRegistry, itemRegistry, eventPublisher));
         }
         return null;
