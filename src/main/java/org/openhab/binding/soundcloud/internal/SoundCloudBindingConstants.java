@@ -39,10 +39,12 @@ public class SoundCloudBindingConstants {
     public static final String CHANNEL_REPEAT      = "player#repeat";
     public static final String CHANNEL_SHUFFLE     = "player#shuffle";
 
-    // Config property keys
-    public static final String CONFIG_CLIENT_ID   = "clientId";
-    public static final String CONFIG_OAUTH_TOKEN = "oauthToken";
+    // Queue content and adding tracks
+    public static final String CHANNEL_QUEUE     = "player#queue";
+    public static final String CHANNEL_QUEUE_ADD = "player#queue-add";
 
-    // SoundCloud API v2
-    public static final String API_BASE_URL = "https://api-v2.soundcloud.com";
+    // Browse channel group: likes, feed and playlists
+    public static final String CHANNEL_BROWSE_SOURCE         = "browse#source";
+    public static final String CHANNEL_BROWSE_PLAYLIST_QUERY = "browse#playlist-query";
+    public static final String CHANNEL_BROWSE_RESULTS        = "browse#results";
 }

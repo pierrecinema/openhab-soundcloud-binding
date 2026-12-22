@@ -14,6 +14,24 @@
             </add-channel>
             <remove-channel id="my-playlists" groupIds="search"/>
         </instruction-set>
+        <!-- v1.8.0: queue content, adding tracks, likes, feed and playlists -->
+        <instruction-set targetVersion="2">
+            <add-channel id="queue" groupIds="player">
+                <type>soundcloud:queue</type>
+            </add-channel>
+            <add-channel id="queue-add" groupIds="player">
+                <type>soundcloud:queue-add</type>
+            </add-channel>
+            <add-channel id="source" groupIds="browse">
+                <type>soundcloud:browse-source</type>
+            </add-channel>
+            <add-channel id="playlist-query" groupIds="browse">
+                <type>soundcloud:playlist-query</type>
+            </add-channel>
+            <add-channel id="results" groupIds="browse">
+                <type>soundcloud:browse-results</type>
+            </add-channel>
+        </instruction-set>
     </thing-type>
 
 </update:update-descriptions>

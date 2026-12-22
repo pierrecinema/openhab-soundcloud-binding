@@ -2,30 +2,39 @@ package org.openhab.binding.soundcloud.internal.handler;
 
 import static org.openhab.binding.soundcloud.internal.SoundCloudBindingConstants.*;
 
+import java.io.IOException;
+import java.math.BigDecimal;
 import java.net.URI;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.LongSupplier;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
 import org.openhab.binding.soundcloud.internal.ChromecastRouter;
-import org.openhab.binding.soundcloud.internal.SoundCloudCallbackServlet;
-import org.openhab.binding.soundcloud.internal.SoundCloudSeekServlet;
+import org.openhab.binding.soundcloud.internal.SoundCloudServlets;
 import org.openhab.binding.soundcloud.internal.api.SoundCloudApiClient;
+import org.openhab.binding.soundcloud.internal.api.SoundCloudApiClient.WebClientIdException;
+import org.openhab.binding.soundcloud.internal.api.SoundCloudApiException;
 import org.openhab.binding.soundcloud.internal.api.SoundCloudOAuthClient;
 import org.openhab.binding.soundcloud.internal.api.dto.SoundCloudPlaylist;
 import org.openhab.binding.soundcloud.internal.api.dto.SoundCloudTokenResponse;
 import org.openhab.binding.soundcloud.internal.api.dto.SoundCloudTrack;
 import org.openhab.binding.soundcloud.internal.config.SoundCloudConfiguration;
+import org.openhab.binding.soundcloud.internal.player.CastMonitor;
+import org.openhab.binding.soundcloud.internal.player.HlsPlaylist;
+import org.openhab.binding.soundcloud.internal.player.PlayQueue;
+import org.openhab.binding.soundcloud.internal.player.PlayQueue.Repeat;
+import org.openhab.binding.soundcloud.internal.player.PlaybackClock;
 import org.openhab.core.events.EventPublisher;
 import org.openhab.core.items.events.ItemEventFactory;
 import org.openhab.core.library.types.DecimalType;
+import org.openhab.core.library.types.IncreaseDecreaseType;
 import org.openhab.core.library.types.OnOffType;
 import org.openhab.core.library.types.PercentType;
 import org.openhab.core.library.types.PlayPauseType;
@@ -41,23 +50,42 @@ import org.openhab.core.thing.binding.BaseThingHandler;
 import org.openhab.core.types.Command;
 import org.openhab.core.types.RefreshType;
 import org.openhab.core.types.State;
-import org.openhab.binding.soundcloud.internal.servlet.Servlets;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 
-
+/** One SoundCloud account: search, queue and playback on the selected Chromecast. */
 @NonNullByDefault
 public class SoundCloudHandler extends BaseThingHandler {
 
-    private static final String CALLBACK_PATH      = "/soundcloud/callback";
-    private static final String SEEK_PATH          = "/soundcloud/seek";
-    private static final String STORAGE_ACCESS     = "access_token";
-    private static final String STORAGE_REFRESH    = "refresh_token";
-    private static final String STORAGE_EXPIRES_AT = "expires_at"; // Unix-Timestamp (Sekunden)
-    private static final String STORAGE_CC_TARGET  = "chromecast_target";
+    private enum Playback {
+        STOPPED,
+        PLAYING,
+        PAUSED
+    }
+
+    private static final String STORAGE_ACCESS = "access_token";
+    private static final String STORAGE_REFRESH = "refresh_token";
+    private static final String STORAGE_EXPIRES_AT = "expires_at"; // Unix time in seconds
+    private static final String STORAGE_CC_TARGET = "chromecast_target";
+    private static final String STORAGE_REPEAT = "repeat";
+    private static final String STORAGE_SHUFFLE = "shuffle";
+    private static final String STORAGE_WEB_ID = "web_client_id";
+    /** Configured web client ID that was replaced by {@link #STORAGE_WEB_ID}. */
+    private static final String STORAGE_WEB_ID_REPLACES = "web_client_id_replaces";
+
+    private static final String SOURCE_LIKES = "LIKES";
+    private static final String SOURCE_FEED = "FEED";
+    private static final String SOURCE_PLAYLISTS = "PLAYLISTS";
+    private static final String SOURCE_SEARCH = "SEARCH";
+    private static final String SOURCE_OFF = "OFF";
+
+    private static final int MAX_REFRESH_RETRIES = 3;
+    private static final int MAX_QUEUE_ENTRIES = 50;
+    private static final int MP3_BYTES_PER_SECOND = 16000; // 128 kbit/s
+    private static final int VOLUME_STEP = 5;
 
     private final Logger logger = LoggerFactory.getLogger(SoundCloudHandler.class);
     private final SoundCloudOAuthClient oauthClient = new SoundCloudOAuthClient();
@@ -65,40 +93,62 @@ public class SoundCloudHandler extends BaseThingHandler {
     private final EventPublisher eventPublisher;
     private final NetworkAddressService networkAddressService;
     private final ChromecastRouter router;
+    private final SoundCloudServlets servlets;
+    private final ScheduledExecutorService executor;
+    private final LongSupplier millis;
+
+    private SoundCloudConfiguration config = new SoundCloudConfiguration();
+    private volatile boolean active;
+    private boolean servletsAcquired;
+    private @Nullable String authorizationState;
+    private volatile @Nullable SoundCloudApiClient apiClient;
+    private volatile boolean webClientIdRejected;
+    private @Nullable ScheduledFuture<?> tokenRefreshJob;
+    private int refreshRetryCount;
+
+    // Playback, guarded by lock
+    private final Object lock = new Object();
+    private final PlayQueue queue = new PlayQueue();
+    private final PlaybackClock clock;
+    private final CastMonitor monitor = new CastMonitor();
+    private Playback playback = Playback.STOPPED;
+    private @Nullable SoundCloudTrack currentTrack;
+    private @Nullable String currentStreamUrl;
+    private @Nullable String target;
+    /** The queue has ended, play starts it again from the beginning. */
+    private boolean queueEnded;
+    /** The Chromecast has closed our paused stream, play has to load it again. */
+    private boolean reloadOnPlay;
+    private @Nullable ScheduledFuture<?> tickJob;
     private @Nullable ScheduledFuture<?> castRetryJob;
     private @Nullable ScheduledFuture<?> castSyncJob;
     private @Nullable State lastCastVolume;
     private @Nullable State lastCastMute;
-    private @Nullable SoundCloudApiClient apiClient;
-    private @Nullable SoundCloudTrack currentTrack;
-    private @Nullable String currentStreamUrl;
-    private @Nullable String currentProgressiveUrl;
-    private @Nullable ScheduledFuture<?> tokenRefreshJob;
-    private @Nullable ScheduledFuture<?> progressJob;
-    private @Nullable AutoCloseable servletRegistration;
-    private @Nullable AutoCloseable seekServletRegistration;
-    private @Nullable String currentChromecastTarget;
-    private String playbackState = "STOPPED";
-    private final AtomicInteger searchGeneration = new AtomicInteger(0);
-    private int refreshRetryCount = 0;
-    private static final int MAX_REFRESH_RETRIES = 3;
-    private volatile int elapsedSeconds = 0;
-    private int trackDurationSeconds = 0;
 
-    // Queue / playback mode state
-    private List<SoundCloudTrack> currentQueue = new ArrayList<>();
-    private int currentQueueIndex = -1;
-    private boolean shuffleEnabled = false;
-    private String repeatMode = "OFF"; // OFF, TRACK, PLAYLIST
-    private List<Integer> shuffleOrder = new ArrayList<>();
+    // Only the latest request of each kind may change something
+    private final AtomicInteger playRequest = new AtomicInteger();
+    private final AtomicInteger seekRequest = new AtomicInteger();
+    private final AtomicInteger searchRequest = new AtomicInteger();
+    private final AtomicInteger browseRequest = new AtomicInteger();
 
-    public SoundCloudHandler(Thing thing, StorageService storageService,
-            EventPublisher eventPublisher, NetworkAddressService networkAddressService, ChromecastRouter router) {
+    public SoundCloudHandler(Thing thing, StorageService storageService, EventPublisher eventPublisher,
+            NetworkAddressService networkAddressService, ChromecastRouter router, SoundCloudServlets servlets) {
+        this(thing, storageService, eventPublisher, networkAddressService, router, servlets, null,
+                () -> System.nanoTime() / 1_000_000);
+    }
+
+    SoundCloudHandler(Thing thing, StorageService storageService, EventPublisher eventPublisher,
+            NetworkAddressService networkAddressService, ChromecastRouter router, SoundCloudServlets servlets,
+            @Nullable ScheduledExecutorService executor, LongSupplier millis) {
         super(thing);
         this.storage = storageService.getStorage(thing.getUID().toString());
         this.eventPublisher = eventPublisher;
         this.networkAddressService = networkAddressService;
         this.router = router;
+        this.servlets = servlets;
+        this.executor = executor != null ? executor : scheduler;
+        this.millis = millis;
+        this.clock = new PlaybackClock(millis);
     }
 
     // -------------------------------------------------------------------------
@@ -107,245 +157,228 @@ public class SoundCloudHandler extends BaseThingHandler {
 
     @Override
     public void initialize() {
-        SoundCloudConfiguration config = getConfigAs(SoundCloudConfiguration.class);
-
+        config = getConfigAs(SoundCloudConfiguration.class);
         if (config.clientId.isBlank() || config.clientSecret.isBlank() || config.redirectUri.isBlank()) {
             updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "Client ID, Client Secret und Redirect URI sind erforderlich");
+                    "Client ID, client secret and redirect URI are required");
             return;
         }
-
-        String storedTarget = storage.get(STORAGE_CC_TARGET);
-        if (storedTarget != null && !storedTarget.isBlank()) {
-            currentChromecastTarget = storedTarget;
-        }
-        registerSeekServlet();
-        castSyncJob = scheduler.scheduleWithFixedDelay(this::syncFromChromecast, 2, 2, TimeUnit.SECONDS);
+        active = true;
+        webClientIdRejected = false;
+        refreshRetryCount = 0;
+        servlets.acquire();
+        servletsAcquired = true;
+        restoreSettings();
         updateStatus(ThingStatus.UNKNOWN);
-        scheduler.execute(() -> initOAuth(config));
+        castSyncJob = executor.scheduleWithFixedDelay(guarded(this::syncFromChromecast), 2, 2, TimeUnit.SECONDS);
+        executor.execute(guarded(this::connect));
     }
 
-    private void initOAuth(SoundCloudConfiguration config) {
-        String storedAccess  = storage.get(STORAGE_ACCESS);
-        String storedRefresh = storage.get(STORAGE_REFRESH);
-
-        if (storedAccess != null && !storedAccess.isBlank()) {
-            logger.debug("Gespeicherten OAuth-Token verwenden");
-            startWithToken(config, storedAccess, storedRefresh);
-            return;
-        }
-
-        // No tokens — register servlet and show auth URL
-        registerServlet(config);
-    }
-
-    private void registerServlet(SoundCloudConfiguration config) {
-        if (servletRegistration != null) return;
-        try {
-            servletRegistration = Servlets.register("soundcloud-callback",
-                    new SoundCloudCallbackServlet(code -> onCodeReceived(config, code)), CALLBACK_PATH);
-            String authUrl = oauthClient.buildAuthorizationUrl(config.clientId, config.redirectUri);
-            logger.info("SoundCloud Autorisierung erforderlich — öffne im Browser: {}", authUrl);
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
-                    "Nicht autorisiert. Öffne im Browser: " + authUrl);
-        } catch (Exception e) {
-            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                    "Servlet-Registrierung fehlgeschlagen: " + e.getMessage());
+    private void restoreSettings() {
+        synchronized (lock) {
+            String storedTarget = storage.get(STORAGE_CC_TARGET);
+            target = storedTarget == null || storedTarget.isBlank() ? null : storedTarget;
+            String repeat = storage.get(STORAGE_REPEAT);
+            if (repeat != null) {
+                queue.setRepeat(Repeat.valueOf(repeat));
+            }
+            queue.setShuffle("ON".equals(storage.get(STORAGE_SHUFFLE)));
         }
     }
 
-    private void unregisterServlet() {
-        Servlets.unregister(servletRegistration);
-        servletRegistration = null;
-    }
-
-    private void registerSeekServlet() {
-        if (seekServletRegistration != null) return;
-        try {
-            seekServletRegistration = Servlets.register("soundcloud-seek", new SoundCloudSeekServlet(),
-                    SEEK_PATH);
-            logger.debug("Seek-Servlet registriert unter {}", SEEK_PATH);
-        } catch (Exception e) {
-            logger.warn("Seek-Servlet konnte nicht registriert werden: {}", e.getMessage());
-        }
-    }
-
-    private void unregisterSeekServlet() {
-        Servlets.unregister(seekServletRegistration);
-        seekServletRegistration = null;
-    }
-
-    private void onCodeReceived(SoundCloudConfiguration config, String code) {
-        unregisterServlet();
-        try {
-            SoundCloudTokenResponse tokens = oauthClient.exchangeCode(
-                    config.clientId, config.clientSecret, config.redirectUri, code);
-            saveTokens(tokens);
-            apiClient = new SoundCloudApiClient(config.clientId, config.webClientId, tokens.accessToken);
+    private void connect() {
+        String accessToken = storage.get(STORAGE_ACCESS);
+        if (accessToken == null || accessToken.isBlank()) {
+            requestAuthorization();
+        } else {
+            apiClient = createApiClient(currentWebClientId(), accessToken);
             updateStatus(ThingStatus.ONLINE);
-            scheduleTokenRefresh(config, tokens.expiresIn);
-            logger.info("SoundCloud erfolgreich autorisiert");
-        } catch (Exception e) {
-            logger.warn("Token-Austausch fehlgeschlagen: {}", e.getMessage());
-            // registerServlet setzt den Status bereits mit der Auth-URL;
-            // kein zweites updateStatus, das die URL überschreiben würde.
-            registerServlet(config);
-        }
-    }
-
-    private void startWithToken(SoundCloudConfiguration config, String accessToken,
-            @Nullable String refreshToken) {
-        apiClient = new SoundCloudApiClient(config.clientId, config.webClientId, accessToken);
-        updateStatus(ThingStatus.ONLINE);
-        if (refreshToken != null && !refreshToken.isBlank()) {
-            scheduleTokenRefresh(config, remainingTokenSeconds());
-        }
-        logger.debug("Gespeicherten OAuth-Token geladen — Refresh-Planung läuft");
-    }
-
-    /** Speichert Access-Token, Refresh-Token und berechneten Ablaufzeitpunkt. */
-    private void saveTokens(SoundCloudTokenResponse tokens) {
-        storage.put(STORAGE_ACCESS, tokens.accessToken);
-        if (tokens.refreshToken != null && !tokens.refreshToken.isBlank()) {
-            storage.put(STORAGE_REFRESH, tokens.refreshToken);
-        }
-        long expiresAt = System.currentTimeMillis() / 1000L + tokens.expiresIn;
-        storage.put(STORAGE_EXPIRES_AT, String.valueOf(expiresAt));
-        logger.debug("Tokens gespeichert, läuft ab in {}s (um {})", tokens.expiresIn, expiresAt);
-    }
-
-    /**
-     * Berechnet die verbleibende Gültigkeit des gespeicherten Access-Tokens.
-     * Gibt mindestens 60 Sekunden zurück (sofortiger Refresh wenn Token fast/schon abgelaufen).
-     */
-    private long remainingTokenSeconds() {
-        String stored = storage.get(STORAGE_EXPIRES_AT);
-        if (stored == null) return 3540; // kein Zeitstempel → konservativ 59 min
-        try {
-            long expiresAt = Long.parseLong(stored);
-            long remaining = expiresAt - System.currentTimeMillis() / 1000L;
-            if (remaining <= 120) {
-                logger.info("Token läuft in {}s ab — sofortiger Refresh", remaining);
-                return 60; // fast abgelaufen → sofort refreshen
-            }
-            logger.debug("Token läuft in {}s ab — Refresh in {}s geplant", remaining, remaining - 60);
-            return remaining - 60; // 60s Puffer vor Ablauf
-        } catch (NumberFormatException e) {
-            return 3540;
-        }
-    }
-
-    private void scheduleTokenRefresh(SoundCloudConfiguration config, long expiresIn) {
-        ScheduledFuture<?> existing = tokenRefreshJob;
-        if (existing != null) existing.cancel(false);
-        long delay = Math.max(expiresIn - 60, 60);
-        tokenRefreshJob = scheduler.schedule(() -> {
-            String stored = storage.get(STORAGE_REFRESH);
-            if (stored != null) refreshAccessToken(config, stored);
-        }, delay, TimeUnit.SECONDS);
-    }
-
-    private void refreshAccessToken(SoundCloudConfiguration config, String refreshToken) {
-        try {
-            SoundCloudTokenResponse tokens = oauthClient.refreshToken(
-                    config.clientId, config.clientSecret, refreshToken);
-            saveTokens(tokens);
-            refreshRetryCount = 0;
-            SoundCloudApiClient client = apiClient;
-            if (client != null) {
-                client.setOauthToken(tokens.accessToken);
-            } else {
-                apiClient = new SoundCloudApiClient(config.clientId, config.webClientId, tokens.accessToken);
-            }
-            updateStatus(ThingStatus.ONLINE);
-            scheduleTokenRefresh(config, tokens.expiresIn);
-            logger.info("OAuth-Token erfolgreich erneuert");
-        } catch (Exception e) {
-            boolean isTokenInvalid = e.getMessage() != null && e.getMessage().contains("HTTP 400");
-
-            if (!isTokenInvalid && refreshRetryCount < MAX_REFRESH_RETRIES) {
-                // Netzwerkfehler oder temporärer SoundCloud-Fehler → retry mit Backoff
-                refreshRetryCount++;
-                long retryDelay = refreshRetryCount == 1 ? 60 : refreshRetryCount == 2 ? 300 : 900;
-                logger.warn("Token-Refresh fehlgeschlagen (Versuch {}/{}): {} — retry in {}s",
-                        refreshRetryCount, MAX_REFRESH_RETRIES, e.getMessage(), retryDelay);
-                scheduleTokenRefresh(config, retryDelay);
-                return;
-            }
-
-            refreshRetryCount = 0;
-
-            if (isTokenInvalid) {
-                // HTTP 400 = Refresh-Token wurde von SoundCloud widerrufen → Neu-Autorisierung nötig
-                logger.warn("Refresh-Token ungültig (HTTP 400) — Neu-Autorisierung erforderlich");
-                storage.remove(STORAGE_ACCESS);
-                storage.remove(STORAGE_REFRESH);
-                storage.remove(STORAGE_EXPIRES_AT);
-                registerServlet(config);
-            } else {
-                // Alle Retries aufgebraucht, aber kein HTTP 400 → Netzwerkproblem oder temporärer SoundCloud-Fehler
-                // Token bleibt erhalten — nächster Versuch in 15 Minuten
-                logger.warn("Token-Refresh nach {} Versuchen fehlgeschlagen ({}). "
-                        + "Token bleibt gespeichert — nächster Versuch in 15 Minuten",
-                        MAX_REFRESH_RETRIES, e.getMessage());
-                updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
-                        "Token-Refresh fehlgeschlagen — nächster Versuch in 15 Minuten");
-                scheduleTokenRefresh(config, 900);
+            String refreshToken = storage.get(STORAGE_REFRESH);
+            if (refreshToken != null && !refreshToken.isBlank()) {
+                scheduleTokenRefresh(remainingTokenSeconds());
             }
         }
+        refreshChannels();
+    }
+
+    protected SoundCloudApiClient createApiClient(String webClientId, String accessToken) {
+        return new SoundCloudApiClient(webClientId, accessToken, this::webClientIdRenewed);
+    }
+
+    /** The configured web client ID, or the one that replaced it. A changed configuration has priority. */
+    private String currentWebClientId() {
+        String renewed = storage.get(STORAGE_WEB_ID);
+        return renewed != null && config.webClientId.equals(storage.get(STORAGE_WEB_ID_REPLACES)) ? renewed
+                : config.webClientId;
+    }
+
+    private void webClientIdRenewed(String id) {
+        storage.put(STORAGE_WEB_ID, id);
+        storage.put(STORAGE_WEB_ID_REPLACES, config.webClientId);
     }
 
     @Override
     public void dispose() {
-        unregisterServlet();
-        unregisterSeekServlet();
-        ScheduledFuture<?> job = tokenRefreshJob;
-        if (job != null) {
-            job.cancel(true);
-            tokenRefreshJob = null;
+        active = false;
+        playRequest.incrementAndGet();
+        cancel(tokenRefreshJob);
+        cancel(castSyncJob);
+        tokenRefreshJob = null;
+        castSyncJob = null;
+        cancelAuthorization();
+        synchronized (lock) {
+            cancelCastRetry();
+            stopTicking();
+            clock.reset();
+            monitor.reset();
+            playback = Playback.STOPPED;
+            lastCastVolume = null;
+            lastCastMute = null;
         }
-        stopProgressTimer();
-        ScheduledFuture<?> sync = castSyncJob;
-        if (sync != null) {
-            sync.cancel(true);
-            castSyncJob = null;
-        }
-        ScheduledFuture<?> retry = castRetryJob;
-        if (retry != null) {
-            retry.cancel(true);
-            castRetryJob = null;
+        if (servletsAcquired) {
+            servletsAcquired = false;
+            servlets.release();
         }
         apiClient = null;
     }
 
-    private void startProgressTimer() {
-        stopProgressTimer();
-        progressJob = scheduler.scheduleWithFixedDelay(() -> {
-            elapsedSeconds++;
-            updateState(CHANNEL_ELAPSED_TIME, new DecimalType(elapsedSeconds));
-            if (trackDurationSeconds > 0 && elapsedSeconds >= trackDurationSeconds) {
-                stopProgressTimer();
-                handleNext();
-            }
-        }, 1, 1, TimeUnit.SECONDS);
-    }
-
-    private void stopProgressTimer() {
-        ScheduledFuture<?> job = progressJob;
+    private static void cancel(@Nullable ScheduledFuture<?> job) {
         if (job != null) {
             job.cancel(false);
-            progressJob = null;
         }
     }
 
-    private void resetProgress() {
-        stopProgressTimer();
-        elapsedSeconds = 0;
-        updateState(CHANNEL_ELAPSED_TIME, new DecimalType(0));
+    /** Skips the task after dispose and keeps repeated tasks alive when one run fails. */
+    private Runnable guarded(Runnable task) {
+        return () -> {
+            if (active) {
+                try {
+                    task.run();
+                } catch (RuntimeException e) {
+                    logger.warn("Unexpected error: {}", e.getMessage(), e);
+                }
+            }
+        };
     }
 
     // -------------------------------------------------------------------------
-    // Command handling
+    // Authorization
+    // -------------------------------------------------------------------------
+
+    private void requestAuthorization() {
+        cancelAuthorization();
+        String state = UUID.randomUUID().toString();
+        authorizationState = state;
+        servlets.expectAuthorization(state, this::authorize);
+        String url = oauthClient.buildAuthorizationUrl(config.clientId, config.redirectUri, state);
+        logger.info("SoundCloud authorization required, open in a browser: {}", url);
+        updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.CONFIGURATION_ERROR,
+                "Not authorized. Open in a browser: " + url);
+    }
+
+    private void cancelAuthorization() {
+        String state = authorizationState;
+        if (state != null) {
+            servlets.cancelAuthorization(state);
+            authorizationState = null;
+        }
+    }
+
+    /** Exchanges the code for tokens. Returns an error message or null. */
+    private @Nullable String authorize(String code) {
+        try {
+            SoundCloudTokenResponse tokens = oauthClient.exchangeCode(config.clientId, config.clientSecret,
+                    config.redirectUri, code);
+            cancelAuthorization();
+            acceptTokens(tokens);
+            logger.info("SoundCloud is authorized");
+            return null;
+        } catch (IOException e) {
+            logger.warn("Authorization failed: {}", e.getMessage());
+            return "The authorization failed, please try again. Details are in the openHAB log.";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "Interrupted, please try again.";
+        }
+    }
+
+    private void acceptTokens(SoundCloudTokenResponse tokens) throws IOException {
+        if (tokens.accessToken == null || tokens.accessToken.isBlank()) {
+            throw new IOException("SoundCloud sent no access token");
+        }
+        storage.put(STORAGE_ACCESS, tokens.accessToken);
+        if (tokens.refreshToken != null && !tokens.refreshToken.isBlank()) {
+            storage.put(STORAGE_REFRESH, tokens.refreshToken);
+        }
+        storage.put(STORAGE_EXPIRES_AT, String.valueOf(System.currentTimeMillis() / 1000 + tokens.expiresIn));
+        refreshRetryCount = 0;
+        SoundCloudApiClient client = apiClient;
+        if (client != null) {
+            client.setOauthToken(tokens.accessToken);
+        } else {
+            apiClient = createApiClient(currentWebClientId(), tokens.accessToken);
+        }
+        if (!webClientIdRejected) {
+            updateStatus(ThingStatus.ONLINE);
+        }
+        scheduleTokenRefresh(tokens.expiresIn - 60);
+    }
+
+    private long remainingTokenSeconds() {
+        String stored = storage.get(STORAGE_EXPIRES_AT);
+        try {
+            return stored == null ? 3480 : Long.parseLong(stored) - System.currentTimeMillis() / 1000 - 60;
+        } catch (NumberFormatException e) {
+            return 3480;
+        }
+    }
+
+    private void scheduleTokenRefresh(long seconds) {
+        cancel(tokenRefreshJob);
+        tokenRefreshJob = executor.schedule(guarded(this::refreshAccessToken), Math.max(seconds, 5),
+                TimeUnit.SECONDS);
+    }
+
+    private void refreshAccessToken() {
+        String refreshToken = storage.get(STORAGE_REFRESH);
+        if (refreshToken == null) {
+            return;
+        }
+        try {
+            acceptTokens(oauthClient.refreshToken(config.clientId, config.clientSecret, refreshToken));
+            logger.debug("OAuth token renewed");
+        } catch (SoundCloudApiException e) {
+            if (e.getStatus() == 400 || e.isUnauthorized()) {
+                logger.warn("SoundCloud rejects the refresh token, a new authorization is required: {}",
+                        e.getMessage());
+                storage.remove(STORAGE_ACCESS);
+                storage.remove(STORAGE_REFRESH);
+                storage.remove(STORAGE_EXPIRES_AT);
+                requestAuthorization();
+            } else {
+                retryTokenRefresh(e);
+            }
+        } catch (IOException e) {
+            retryTokenRefresh(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    private void retryTokenRefresh(IOException e) {
+        refreshRetryCount++;
+        long delay = refreshRetryCount == 1 ? 60 : refreshRetryCount == 2 ? 300 : 900;
+        logger.warn("Cannot renew the OAuth token (attempt {}): {}. Next attempt in {} s", refreshRetryCount,
+                e.getMessage(), delay);
+        if (refreshRetryCount > MAX_REFRESH_RETRIES) {
+            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                    "Cannot renew the OAuth token, next attempt in 15 minutes");
+        }
+        scheduleTokenRefresh(delay);
+    }
+
+    // -------------------------------------------------------------------------
+    // Commands
     // -------------------------------------------------------------------------
 
     @Override
@@ -354,492 +387,801 @@ public class SoundCloudHandler extends BaseThingHandler {
             refreshChannels();
             return;
         }
+        String text = command.toString().trim();
         switch (channelUID.getId()) {
             case CHANNEL_SEARCH_QUERY:
-                search(command.toString());
+                search(text);
+                break;
+            case CHANNEL_BROWSE_PLAYLIST_QUERY:
+                searchPlaylists(text);
+                break;
+            case CHANNEL_BROWSE_SOURCE:
+                browse(text.toUpperCase(Locale.ROOT));
                 break;
             case CHANNEL_PLAYBACK_STATE:
-                handlePlaybackCommand(command.toString().toUpperCase());
+                handlePlaybackCommand(text.toUpperCase(Locale.ROOT));
                 break;
             case CHANNEL_TRACK_ID:
-                loadTrack(parseLong(command.toString()));
+                playTrack(parseLong(text));
                 break;
             case CHANNEL_PLAYLIST_ID:
-                loadPlaylist(parseLong(command.toString()));
+                playPlaylist(text.toUpperCase(Locale.ROOT));
                 break;
-            case CHANNEL_CHROMECAST_TARGET:
-                currentChromecastTarget = command.toString();
-                storage.put(STORAGE_CC_TARGET, currentChromecastTarget);
-                updateState(CHANNEL_CHROMECAST_TARGET, new StringType(command.toString()));
-                lastCastVolume = null;
-                lastCastMute = null;
-                syncFromChromecast();
+            case CHANNEL_QUEUE_ADD:
+                addToQueue(parseLong(text));
                 break;
-            case CHANNEL_VOLUME:
-                if (command instanceof PercentType) {
-                    router.send(currentChromecastTarget, ChromecastRouter.CC_VOLUME, command);
-                    updateState(CHANNEL_VOLUME, (PercentType) command);
-                } else if (command instanceof DecimalType) {
-                    PercentType pct = new PercentType(((DecimalType) command).toBigDecimal());
-                    router.send(currentChromecastTarget, ChromecastRouter.CC_VOLUME, pct);
-                    updateState(CHANNEL_VOLUME, pct);
+            case CHANNEL_QUEUE_INDEX:
+                BigDecimal position = parseNumber(text);
+                if (position != null && queue.get(position.intValue() - 1) != null) {
+                    playIndex(position.intValue() - 1, false);
                 }
                 break;
+            case CHANNEL_CHROMECAST_TARGET:
+                selectTarget(text);
+                break;
+            case CHANNEL_VOLUME:
+                handleVolume(command);
+                break;
             case CHANNEL_MUTE:
-                if (command instanceof OnOffType) {
-                    router.send(currentChromecastTarget, ChromecastRouter.CC_MUTE, command);
-                    updateState(CHANNEL_MUTE, (OnOffType) command);
+                if (command instanceof OnOffType mute) {
+                    router.send(target, ChromecastRouter.CC_MUTE, mute);
+                    updateState(CHANNEL_MUTE, mute);
                 }
                 break;
             case CHANNEL_ELAPSED_TIME:
-                handleSeek(command.toString());
+                BigDecimal seconds = parseNumber(text);
+                if (seconds != null) {
+                    seek(seconds.intValue());
+                }
                 break;
             case CHANNEL_REPEAT:
-                handleRepeatCommand(command.toString().toUpperCase());
+                handleRepeat(text.toUpperCase(Locale.ROOT));
                 break;
             case CHANNEL_SHUFFLE:
-                handleShuffleCommand(command.toString().toUpperCase());
+                queue.setShuffle(command == OnOffType.ON);
+                storage.put(STORAGE_SHUFFLE, queue.isShuffle() ? "ON" : "OFF");
+                updateQueueChannels();
                 break;
             default:
-                logger.debug("Kein Handler für Channel {}", channelUID.getId());
+                logger.debug("Channel {} accepts no commands", channelUID.getId());
+        }
+    }
+
+    private void selectTarget(String item) {
+        synchronized (lock) {
+            if (!item.equals(target)) {
+                // the new device plays our stream only after the next load
+                cancelCastRetry();
+                monitor.reset();
+                reloadOnPlay = playback == Playback.PAUSED;
+            }
+            target = item;
+            lastCastVolume = null;
+            lastCastMute = null;
+        }
+        storage.put(STORAGE_CC_TARGET, item);
+        updateState(CHANNEL_CHROMECAST_TARGET, new StringType(item));
+        syncFromChromecast();
+    }
+
+    private void handleVolume(Command command) {
+        PercentType volume;
+        if (command instanceof PercentType percent) {
+            volume = percent;
+        } else if (command instanceof DecimalType number) {
+            volume = percent(number.intValue());
+        } else if (command instanceof IncreaseDecreaseType && lastCastVolume instanceof PercentType current) {
+            int step = command == IncreaseDecreaseType.INCREASE ? VOLUME_STEP : -VOLUME_STEP;
+            volume = percent(current.intValue() + step);
+        } else {
+            return;
+        }
+        router.send(target, ChromecastRouter.CC_VOLUME, volume);
+        updateState(CHANNEL_VOLUME, volume);
+    }
+
+    private static PercentType percent(int value) {
+        return new PercentType(Math.max(0, Math.min(100, value)));
+    }
+
+    private void handleRepeat(String mode) {
+        try {
+            queue.setRepeat(Repeat.valueOf(mode));
+        } catch (IllegalArgumentException e) {
+            logger.debug("Unknown repeat mode '{}'", mode);
+            return;
+        }
+        storage.put(STORAGE_REPEAT, mode);
+        updateQueueChannels();
+    }
+
+    private void handlePlaybackCommand(String command) {
+        switch (command) {
+            case "PLAY":
+                play();
+                break;
+            case "PAUSE":
+                synchronized (lock) {
+                    if (playback == Playback.PLAYING) {
+                        cancelCastRetry();
+                        router.send(target, ChromecastRouter.CC_CONTROL, PlayPauseType.PAUSE);
+                        monitor.commandSent(millis.getAsLong());
+                        setPaused();
+                    }
+                }
+                break;
+            case "STOP":
+                playRequest.incrementAndGet();
+                synchronized (lock) {
+                    if (!CastMonitor.isOtherApp(router.snapshot(target))) {
+                        router.send(target, ChromecastRouter.CC_STOP, OnOffType.ON);
+                    }
+                    setStopped();
+                }
+                break;
+            case "NEXT":
+                int next = queue.skip();
+                if (next != PlayQueue.NONE) {
+                    playIndex(next, false);
+                }
+                break;
+            case "PREVIOUS":
+                int previous = queue.previous();
+                if (previous != PlayQueue.NONE) {
+                    playIndex(previous, false);
+                }
+                break;
+            default:
+                logger.debug("Unknown playback command '{}'", command);
+        }
+    }
+
+    private void play() {
+        synchronized (lock) {
+            if (playback == Playback.PAUSED) {
+                if (reloadOnPlay) {
+                    seek((int) clock.seconds());
+                } else {
+                    router.send(target, ChromecastRouter.CC_CONTROL, PlayPauseType.PLAY);
+                    monitor.commandSent(millis.getAsLong());
+                    setPlaying();
+                }
+            } else if (playback == Playback.STOPPED && queue.size() > 0) {
+                playIndex(queueEnded ? queue.first() : queue.index(), false);
+            }
         }
     }
 
     // -------------------------------------------------------------------------
-    // Player actions
+    // Search and browse
     // -------------------------------------------------------------------------
 
-    public void search(String query) {
+    private interface ResultLoader {
+        JsonArray load(SoundCloudApiClient client) throws IOException, InterruptedException;
+    }
+
+    private void search(String query) {
+        loadResults(searchRequest, CHANNEL_SEARCH_RESULTS, "search",
+                client -> tracksToJson(client.searchTracks(query)));
+    }
+
+    private void searchPlaylists(String query) {
+        updateState(CHANNEL_BROWSE_SOURCE, new StringType(SOURCE_SEARCH));
+        loadResults(browseRequest, CHANNEL_BROWSE_RESULTS, "playlist search",
+                client -> playlistsToJson(client.searchPlaylists(query)));
+    }
+
+    private void browse(String source) {
+        switch (source) {
+            case SOURCE_LIKES:
+                loadResults(browseRequest, CHANNEL_BROWSE_RESULTS, "likes", client -> tracksToJson(client.getLikes()));
+                break;
+            case SOURCE_FEED:
+                loadResults(browseRequest, CHANNEL_BROWSE_RESULTS, "feed", client -> tracksToJson(client.getFeed()));
+                break;
+            case SOURCE_PLAYLISTS:
+                loadResults(browseRequest, CHANNEL_BROWSE_RESULTS, "playlists",
+                        client -> playlistsToJson(client.getMyPlaylists()));
+                break;
+            case SOURCE_SEARCH: // filled by the playlist search
+            case SOURCE_OFF:
+                browseRequest.incrementAndGet();
+                updateState(CHANNEL_BROWSE_RESULTS, new StringType("[]"));
+                break;
+            default:
+                logger.debug("Unknown source '{}'", source);
+                return;
+        }
+        updateState(CHANNEL_BROWSE_SOURCE, new StringType(source));
+    }
+
+    private void loadResults(AtomicInteger counter, String channel, String name, ResultLoader loader) {
         SoundCloudApiClient client = apiClient;
-        if (client == null) return;
-        // Neue Generation: überholt eine eventuell noch laufende ältere Suche
-        int gen = searchGeneration.incrementAndGet();
-        // Alte Ergebnisse sofort leeren, damit nie veraltete Results stehen bleiben
-        updateState(CHANNEL_SEARCH_RESULTS, new StringType("[]"));
-        scheduler.submit(() -> {
+        if (client == null) {
+            return;
+        }
+        int request = counter.incrementAndGet();
+        // never show results of a previous request
+        updateState(channel, new StringType("[]"));
+        executor.execute(guarded(() -> {
             try {
-                List<SoundCloudTrack> tracks = client.searchTracks(query);
-                // Verwerfen falls zwischenzeitlich eine neuere Suche gestartet wurde
-                if (gen != searchGeneration.get()) {
-                    logger.debug("Suche '{}' überholt durch neuere Anfrage — verworfen", query);
+                JsonArray results = loader.load(client);
+                apiWorks();
+                if (request == counter.get()) {
+                    updateState(channel, new StringType(results.toString()));
+                }
+            } catch (IOException e) {
+                apiFailed("Cannot load " + name, e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+    }
+
+    private static JsonArray tracksToJson(List<SoundCloudTrack> tracks) {
+        JsonArray result = new JsonArray();
+        tracks.forEach(track -> result.add(toJson(track)));
+        return result;
+    }
+
+    private static JsonObject toJson(SoundCloudTrack track) {
+        JsonObject o = new JsonObject();
+        o.addProperty("id", track.trackId());
+        o.addProperty("title", track.title());
+        o.addProperty("artist", track.artist());
+        o.addProperty("artwork", hqArtwork(track.artworkUrl));
+        o.addProperty("duration", track.durationSeconds());
+        return o;
+    }
+
+    private static JsonArray playlistsToJson(List<SoundCloudPlaylist> playlists) {
+        JsonArray result = new JsonArray();
+        for (SoundCloudPlaylist playlist : playlists) {
+            JsonObject o = new JsonObject();
+            o.addProperty("id", playlist.playlistId());
+            o.addProperty("title", playlist.title());
+            o.addProperty("artist", playlist.artist());
+            o.addProperty("artwork", hqArtwork(playlist.artwork()));
+            o.addProperty("duration", playlist.duration / 1000);
+            o.addProperty("tracks", playlist.trackCount);
+            result.add(o);
+        }
+        return result;
+    }
+
+    private void apiFailed(String action, IOException e) {
+        logger.warn("{}: {}", action, e.getMessage());
+        if (e instanceof WebClientIdException) {
+            webClientIdRejected = true;
+            updateStatus(ThingStatus.OFFLINE, ThingStatusDetail.COMMUNICATION_ERROR,
+                    "SoundCloud rejects the web client ID and no new one was found. "
+                            + "Enter the current one as Web Client ID, see the documentation.");
+        }
+    }
+
+    private void apiWorks() {
+        if (webClientIdRejected) {
+            webClientIdRejected = false;
+            updateStatus(ThingStatus.ONLINE);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Loading tracks
+    // -------------------------------------------------------------------------
+
+    private void playTrack(long trackId) {
+        SoundCloudApiClient client = apiClient;
+        if (trackId <= 0 || client == null) {
+            return;
+        }
+        int request = playRequest.incrementAndGet();
+        executor.execute(guarded(() -> {
+            try {
+                SoundCloudTrack track = client.getTrack(trackId);
+                String url = client.resolveStream(track);
+                apiWorks();
+                if (url == null) {
+                    logger.warn("Track {} ({}) has no stream a Chromecast can play", trackId, track.title());
                     return;
                 }
-                JsonArray arr = new JsonArray();
-                for (SoundCloudTrack t : tracks) {
-                    JsonObject o = new JsonObject();
-                    o.addProperty("id", t.id);
-                    o.addProperty("title", t.title != null ? t.title : "");
-                    o.addProperty("artist", t.user != null && t.user.username != null ? t.user.username : "");
-                    o.addProperty("artwork", hqArtwork(t.artworkUrl));
-                    o.addProperty("duration", t.duration / 1000);
-                    arr.add(o);
+                synchronized (lock) {
+                    if (request == playRequest.get()) {
+                        queue.set(List.of(track));
+                        startTrack(track, url);
+                    }
                 }
-                updateState(CHANNEL_SEARCH_RESULTS, new StringType(arr.toString()));
-            } catch (Exception e) {
-                logger.warn("Suche '{}' fehlgeschlagen: {}", query, e.getMessage());
-                // Ergebnisse wurden bereits geleert — kein Rückfall auf alte Results
+            } catch (IOException e) {
+                apiFailed("Cannot load track " + trackId, e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-        });
+        }));
     }
 
-    public void loadTrack(long trackId) {
-        if (trackId <= 0) return;
+    /** @param source ID of a playlist, LIKES or FEED */
+    private void playPlaylist(String source) {
         SoundCloudApiClient client = apiClient;
-        if (client == null) return;
-        scheduler.submit(() -> {
+        long playlistId = parseLong(source);
+        boolean likes = SOURCE_LIKES.equals(source);
+        boolean feed = SOURCE_FEED.equals(source);
+        if (client == null || !likes && !feed && playlistId <= 0) {
+            return;
+        }
+        int request = playRequest.incrementAndGet();
+        executor.execute(guarded(() -> {
             try {
-                SoundCloudTrack track = client.getTrackV2(trackId);
-                // Single-Track-Queue aufbauen
-                currentQueue = new ArrayList<>();
-                currentQueue.add(track);
-                currentQueueIndex = 0;
-                shuffleOrder.clear();
-                playTrackInternal(client, track, 0);
-            } catch (Exception e) {
-                logger.warn("Track {} konnte nicht geladen werden: {}", trackId, e.getMessage());
-            }
-        });
-    }
-
-    public void loadPlaylist(long playlistId) {
-        if (playlistId <= 0) return;
-        SoundCloudApiClient client = apiClient;
-        if (client == null) return;
-        scheduler.submit(() -> {
-            try {
-                SoundCloudPlaylist playlist = client.getPlaylist(playlistId);
-                if (playlist.tracks.isEmpty()) return;
-                currentQueue = new ArrayList<>(playlist.tracks);
-                currentQueueIndex = 0;
-                if (shuffleEnabled) {
-                    buildShuffleOrder();
-                    loadTrackFromQueue(shuffleOrder.get(0));
-                } else {
-                    loadTrackFromQueue(0);
+                List<SoundCloudTrack> tracks = likes ? client.getLikes()
+                        : feed ? client.getFeed() : client.getPlaylistTracks(playlistId);
+                if (tracks.isEmpty()) {
+                    logger.info("Playlist {} is empty", source);
+                    return;
                 }
-                logger.info("Playlist {} geladen: {} Tracks", playlistId, currentQueue.size());
-            } catch (Exception e) {
-                logger.warn("Playlist {} konnte nicht geladen werden: {}", playlistId, e.getMessage());
+                synchronized (lock) {
+                    if (request != playRequest.get()) {
+                        return;
+                    }
+                    queue.set(tracks);
+                }
+                loadFromQueue(client, request, queue.index(), false);
+                for (SoundCloudTrack track : client.completeTracks(tracks)) {
+                    queue.update(track);
+                }
+                updateQueueChannels();
+            } catch (IOException e) {
+                apiFailed("Cannot load playlist " + source, e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-        });
+        }));
     }
 
-    private void loadTrackFromQueue(int index) {
-        if (index < 0 || index >= currentQueue.size()) return;
-        SoundCloudTrack queueTrack = currentQueue.get(index);
-        currentQueueIndex = index;
+    private void addToQueue(long trackId) {
         SoundCloudApiClient client = apiClient;
-        if (client == null) return;
-        scheduler.submit(() -> {
+        if (trackId <= 0 || client == null) {
+            return;
+        }
+        executor.execute(guarded(() -> {
             try {
-                SoundCloudTrack track = client.getTrackV2(queueTrack.id);
-                currentQueue.set(index, track); // aktualisierte Metadaten speichern
-                playTrackInternal(client, track, index);
-            } catch (Exception e) {
-                logger.warn("Queue-Track {} konnte nicht geladen werden: {}", queueTrack.id, e.getMessage());
+                SoundCloudTrack track = client.getTrack(trackId);
+                apiWorks();
+                if (!track.isPlayable()) {
+                    logger.warn("Track {} ({}) has no stream a Chromecast can play", trackId, track.title());
+                    return;
+                }
+                synchronized (lock) {
+                    queue.append(track);
+                    if (queueEnded) {
+                        // continue with the new track, not from the beginning
+                        queue.jump(queue.size() - 1);
+                        queueEnded = false;
+                    }
+                }
+                updateQueueChannels();
+            } catch (IOException e) {
+                apiFailed("Cannot add track " + trackId, e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
-        });
+        }));
     }
 
-    private void playTrackInternal(SoundCloudApiClient client, SoundCloudTrack track, int queueIndex) {
-        try {
-            String streamUrl = client.resolveStreamUrlV2(track);
-            if (streamUrl == null) {
-                logger.warn("Kein Stream-URL für Track {} ({})", track.id, track.title);
+    /** @param automatic true if the previous track has ended, so nothing plays any more */
+    private void playIndex(int index, boolean automatic) {
+        SoundCloudApiClient client = apiClient;
+        if (client == null) {
+            return;
+        }
+        int request = playRequest.incrementAndGet();
+        int previous = queue.index();
+        queue.jump(index);
+        executor.execute(guarded(() -> {
+            if (!loadFromQueue(client, request, index, automatic)) {
+                synchronized (lock) {
+                    if (request == playRequest.get() && playback != Playback.STOPPED) {
+                        queue.jump(previous); // the previous track is still playing
+                    }
+                }
+            }
+        }));
+    }
+
+    /** Plays a track of the queue. Tracks that cannot be played are skipped. */
+    private boolean loadFromQueue(SoundCloudApiClient client, int request, int first, boolean automatic) {
+        int index = first;
+        int attempts = queue.size();
+        while (attempts-- > 0 && request == playRequest.get()) {
+            SoundCloudTrack entry = queue.get(index);
+            if (entry == null) {
+                break;
+            }
+            try {
+                SoundCloudTrack track = client.getTrack(entry.trackId());
+                String url = client.resolveStream(track);
+                apiWorks();
+                if (url != null) {
+                    synchronized (lock) {
+                        if (request == playRequest.get()) {
+                            queue.update(track);
+                            queue.jump(index);
+                            startTrack(track, url);
+                        }
+                    }
+                    return true;
+                }
+                logger.warn("Skipping track {} ({}): no stream a Chromecast can play", track.trackId(), track.title());
+            } catch (SoundCloudApiException e) {
+                if (!e.isObjectUnavailable()) {
+                    apiFailed("Cannot load track " + entry.trackId(), e);
+                    break;
+                }
+                logger.warn("Skipping track {}: {}", entry.trackId(), e.getMessage());
+            } catch (IOException e) {
+                apiFailed("Cannot load track " + entry.trackId(), e);
+                break;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            synchronized (lock) {
+                if (request != playRequest.get()) {
+                    return true;
+                }
+                queue.jump(index);
+                index = queue.skip();
+            }
+        }
+        synchronized (lock) {
+            if (automatic && request == playRequest.get()) {
+                setStopped();
+            }
+        }
+        return false;
+    }
+
+    private void startTrack(SoundCloudTrack track, String streamUrl) {
+        seekRequest.incrementAndGet();
+        currentTrack = track;
+        currentStreamUrl = streamUrl;
+        queueEnded = false;
+        clock.start(0);
+        updateTrackChannels(track, streamUrl);
+        updateState(CHANNEL_ELAPSED_TIME, DecimalType.ZERO);
+        updateQueueChannels();
+        setPlaying();
+        sendToChromecast(streamUrl, 0);
+    }
+
+    // -------------------------------------------------------------------------
+    // Playback state, call with lock
+    // -------------------------------------------------------------------------
+
+    private void setPlaying() {
+        playback = Playback.PLAYING;
+        reloadOnPlay = false;
+        clock.resume();
+        updateState(CHANNEL_PLAYBACK_STATE, new StringType(playback.name()));
+        if (tickJob == null) {
+            tickJob = executor.scheduleWithFixedDelay(guarded(this::tick), 1, 1, TimeUnit.SECONDS);
+        }
+    }
+
+    private void setPaused() {
+        playback = Playback.PAUSED;
+        clock.pause();
+        stopTicking();
+        updateState(CHANNEL_PLAYBACK_STATE, new StringType(playback.name()));
+    }
+
+    /** The track stays selected, play starts it again. */
+    private void setStopped() {
+        playback = Playback.STOPPED;
+        seekRequest.incrementAndGet();
+        cancelCastRetry();
+        monitor.reset();
+        reloadOnPlay = false;
+        clock.reset();
+        stopTicking();
+        updateState(CHANNEL_PLAYBACK_STATE, new StringType(playback.name()));
+        updateState(CHANNEL_ELAPSED_TIME, DecimalType.ZERO);
+    }
+
+    private void stopTicking() {
+        cancel(tickJob);
+        tickJob = null;
+    }
+
+    private int durationSeconds() {
+        SoundCloudTrack track = currentTrack;
+        return track == null ? 0 : track.durationSeconds();
+    }
+
+    private void tick() {
+        synchronized (lock) {
+            if (playback != Playback.PLAYING) {
                 return;
             }
-            currentTrack = track;
-            currentStreamUrl = streamUrl;
-            currentQueueIndex = queueIndex;
-            try {
-                currentProgressiveUrl = client.resolveProgressiveUrlV2(track);
-            } catch (Exception e) {
-                logger.debug("Progressive URL nicht verfügbar: {}", e.getMessage());
-                currentProgressiveUrl = null;
+            int duration = durationSeconds();
+            double seconds = clock.seconds();
+            updateState(CHANNEL_ELAPSED_TIME,
+                    new DecimalType(duration > 0 ? Math.min((int) seconds, duration) : (int) seconds));
+            // The device starts some seconds after our clock, unless the clock follows the device
+            int grace = monitor.isLoaded() ? monitor.hasPosition() ? 1 : 4 : 0;
+            if (duration > 0 && seconds >= duration + grace) {
+                trackEnded();
             }
-            playbackState = "PLAYING";
-            trackDurationSeconds = (int) (track.duration / 1000);
-            applyTrackToChannels(track, streamUrl);
-            updateQueueChannels();
-            resetProgress();
-            startProgressTimer();
-            sendToChromecast(streamUrl);
-        } catch (Exception e) {
-            logger.warn("playTrackInternal für Track {} fehlgeschlagen: {}", track.id, e.getMessage());
         }
     }
+
+    private void trackEnded() {
+        int next = queue.afterEnd();
+        stopTicking();
+        clock.pause();
+        monitor.reset();
+        if (next == PlayQueue.NONE) {
+            logger.debug("End of the queue");
+            queueEnded = true;
+            setStopped();
+        } else {
+            playIndex(next, true);
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Chromecast
+    // -------------------------------------------------------------------------
 
     /**
-     * Schickt eine Stream-URL an den gewählten Chromecast. Läuft dort noch keine Cast-App, startet der
-     * erste Befehl nur die App und die URL geht verloren — daher nach 5 s prüfen und einmal wiederholen.
-     * Ist {@code playUriItem} gesetzt, geht die URL stattdessen an dieses Item (Legacy-Router-Regel).
+     * Sends a stream to the selected Chromecast. If its media app is not running, the first command may only start the
+     * app, so the stream is sent again when the device does not play after 5 seconds.
      */
-    private void sendToChromecast(String url) {
-        String target = currentChromecastTarget;
-        if (target == null || target.isBlank()) {
-            logger.debug("Kein Chromecast-Ziel gewählt — Stream wird nicht gesendet");
+    private void sendToChromecast(String url, double streamStart) {
+        cancelCastRetry();
+        String item = target;
+        if (item == null) {
+            logger.debug("No Chromecast selected, the stream is not sent");
             return;
         }
-        String playUriItem = getConfigAs(SoundCloudConfiguration.class).playUriItem;
-        if (!playUriItem.isBlank()) {
-            eventPublisher.post(ItemEventFactory.createCommandEvent(playUriItem, new StringType(url)));
+        if (!config.playUriItem.isBlank()) {
+            eventPublisher.post(ItemEventFactory.createCommandEvent(config.playUriItem, new StringType(url)));
             return;
         }
-        if (!router.send(target, ChromecastRouter.CC_PLAYURI, new StringType(url))) {
-            logger.warn("Chromecast-Ziel '{}' ist kein verlinktes Play-URI-Item", target);
-            return;
-        }
-        ScheduledFuture<?> previous = castRetryJob;
-        if (previous != null) {
-            previous.cancel(false);
-        }
-        castRetryJob = scheduler.schedule(() -> {
-            State control = router.state(target, ChromecastRouter.CC_CONTROL);
-            if (control != null && control != PlayPauseType.PLAY) {
-                logger.info("Chromecast spielt nicht — Stream-URL erneut gesendet");
-                router.send(target, ChromecastRouter.CC_PLAYURI, new StringType(url));
+        monitor.loaded(millis.getAsLong(), streamStart, router.snapshot(item));
+        router.send(item, ChromecastRouter.CC_PLAYURI, new StringType(url));
+        castRetryJob = executor.schedule(guarded(() -> {
+            synchronized (lock) {
+                CastMonitor.Snapshot state = router.snapshot(item);
+                if (playback == Playback.PLAYING && item.equals(target) && !CastMonitor.mayPlay(state)) {
+                    logger.debug("The Chromecast does not play yet, sending the stream again");
+                    clock.set(streamStart);
+                    monitor.loaded(millis.getAsLong(), streamStart, state);
+                    router.send(item, ChromecastRouter.CC_PLAYURI, new StringType(url));
+                }
             }
-        }, 5, TimeUnit.SECONDS);
+        }), 5, TimeUnit.SECONDS);
     }
 
-    /** Übernimmt Lautstärke und Stumm des gewählten Chromecasts in die eigenen Channels. */
+    private void cancelCastRetry() {
+        cancel(castRetryJob);
+        castRetryJob = null;
+    }
+
+    /** Takes over volume, mute, position and playback state of the selected Chromecast. */
     private void syncFromChromecast() {
-        String target = currentChromecastTarget;
-        State volume = router.state(target, ChromecastRouter.CC_VOLUME);
-        if (volume instanceof PercentType && !volume.equals(lastCastVolume)) {
-            lastCastVolume = volume;
-            updateState(CHANNEL_VOLUME, volume);
-        }
-        State mute = router.state(target, ChromecastRouter.CC_MUTE);
-        if (mute instanceof OnOffType && !mute.equals(lastCastMute)) {
-            lastCastMute = mute;
-            updateState(CHANNEL_MUTE, mute);
+        synchronized (lock) {
+            State volume = router.state(target, ChromecastRouter.CC_VOLUME);
+            if (volume instanceof PercentType && !volume.equals(lastCastVolume)) {
+                lastCastVolume = volume;
+                updateState(CHANNEL_VOLUME, volume);
+            }
+            State mute = router.state(target, ChromecastRouter.CC_MUTE);
+            if (mute instanceof OnOffType && !mute.equals(lastCastMute)) {
+                lastCastMute = mute;
+                updateState(CHANNEL_MUTE, mute);
+            }
+            if (playback != Playback.STOPPED) {
+                syncPlayback();
+            }
         }
     }
 
-    private void handleNext() {
-        if (currentQueue.isEmpty()) return;
-        if ("TRACK".equals(repeatMode)) {
-            loadTrackFromQueue(currentQueueIndex);
-            return;
+    private void syncPlayback() {
+        boolean playing = playback == Playback.PLAYING;
+        CastMonitor.Event event = monitor.update(router.snapshot(target), millis.getAsLong(), playing,
+                clock.seconds(), durationSeconds());
+        Double position = monitor.takePosition();
+        if (position != null) {
+            clock.set(position);
+            updateState(CHANNEL_ELAPSED_TIME, new DecimalType(position.intValue()));
         }
-        int nextIndex;
-        if (shuffleEnabled && !shuffleOrder.isEmpty()) {
-            int currentShufflePos = shuffleOrder.indexOf(currentQueueIndex);
-            int nextShufflePos = currentShufflePos + 1;
-            if (nextShufflePos >= shuffleOrder.size()) {
-                if ("PLAYLIST".equals(repeatMode)) {
-                    nextShufflePos = 0;
+        switch (event) {
+            case PAUSED:
+                setPaused();
+                break;
+            case RESUMED:
+                setPlaying();
+                break;
+            case FINISHED:
+                trackEnded();
+                break;
+            case LOST:
+                if (playing) {
+                    logger.debug("The Chromecast stopped or plays something else");
+                    playRequest.incrementAndGet();
+                    setStopped();
                 } else {
-                    logger.debug("Queue-Ende erreicht (Shuffle, kein Repeat)");
-                    return;
+                    reloadOnPlay = true;
                 }
+                break;
+            default:
+                break;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Seek
+    // -------------------------------------------------------------------------
+
+    private void seek(int seconds) {
+        SoundCloudApiClient client = apiClient;
+        SoundCloudTrack track;
+        double previous;
+        int position;
+        int request;
+        synchronized (lock) {
+            track = currentTrack;
+            if (track == null || client == null) {
+                return;
             }
-            nextIndex = shuffleOrder.get(nextShufflePos);
-        } else {
-            nextIndex = currentQueueIndex + 1;
-            if (nextIndex >= currentQueue.size()) {
-                if ("PLAYLIST".equals(repeatMode)) {
-                    nextIndex = 0;
-                } else {
-                    logger.debug("Queue-Ende erreicht (kein Repeat)");
-                    return;
+            position = Math.max(0, Math.min(seconds, Math.max(0, track.durationSeconds() - 1)));
+            previous = clock.seconds();
+            clock.set(position);
+            updateState(CHANNEL_ELAPSED_TIME, new DecimalType(position));
+            request = seekRequest.incrementAndGet();
+        }
+        SoundCloudTrack seekTrack = track;
+        executor.execute(guarded(() -> {
+            try {
+                SeekStream stream = prepareSeek(client, seekTrack.trackId(), position);
+                synchronized (lock) {
+                    if (request != seekRequest.get()) {
+                        return; // another seek, track or stop in the meantime
+                    }
+                    clock.start(stream.start());
+                    setPlaying();
+                    sendToChromecast(stream.url(), stream.start());
                 }
+            } catch (IOException | IllegalArgumentException e) {
+                synchronized (lock) {
+                    if (request == seekRequest.get()) {
+                        clock.set(playback == Playback.STOPPED ? 0 : previous);
+                        updateState(CHANNEL_ELAPSED_TIME, new DecimalType((int) clock.seconds()));
+                    }
+                }
+                logger.warn("Cannot seek in track {}: {}", seekTrack.trackId(), e.getMessage());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }));
+    }
+
+    private record SeekStream(String url, double start) {
+    }
+
+    /** Stream addresses expire after some time, so every seek asks for new ones. */
+    private SeekStream prepareSeek(SoundCloudApiClient client, long trackId, int position)
+            throws IOException, InterruptedException {
+        SoundCloudTrack track = client.getTrack(trackId);
+        if (position > 0) {
+            String mp3 = client.resolveProgressive(track);
+            if (mp3 != null) {
+                return new SeekStream(
+                        proxyOrigin() + servlets.publishMp3(mp3, (long) position * MP3_BYTES_PER_SECOND), position);
             }
         }
-        logger.info("Nächster Track: Queue-Index {} → {}", currentQueueIndex, nextIndex);
-        loadTrackFromQueue(nextIndex);
+        String url = client.resolveStream(track);
+        if (url == null) {
+            throw new IOException("no stream a Chromecast can play");
+        }
+        if (position == 0) {
+            return new SeekStream(url, 0);
+        }
+        HlsPlaylist playlist = HlsPlaylist.startingAt(client.getText(url), URI.create(url), position);
+        return new SeekStream(proxyOrigin() + servlets.publishPlaylist(playlist.content), playlist.startSeconds);
     }
 
-    private void handlePrevious() {
-        if (currentQueue.isEmpty()) return;
-        // Mehr als 3 Sekunden gespielt → zum Anfang des aktuellen Tracks
-        if (elapsedSeconds > 3 && currentQueue.size() == 1) {
-            handleSeek("0");
-            return;
-        }
-        if ("TRACK".equals(repeatMode)) {
-            loadTrackFromQueue(currentQueueIndex);
-            return;
-        }
-        int prevIndex;
-        if (shuffleEnabled && !shuffleOrder.isEmpty()) {
-            int currentShufflePos = shuffleOrder.indexOf(currentQueueIndex);
-            int prevShufflePos = currentShufflePos - 1;
-            if (prevShufflePos < 0) {
-                prevShufflePos = "PLAYLIST".equals(repeatMode) ? shuffleOrder.size() - 1 : 0;
+    /** Address under which the Chromecast reaches openHAB: that of the redirect URI, but never localhost. */
+    private String proxyOrigin() {
+        String scheme = "http";
+        String host = null;
+        int port = 8080;
+        try {
+            URI uri = URI.create(config.redirectUri);
+            host = uri.getHost();
+            if (host != null) {
+                scheme = uri.getScheme();
+                port = uri.getPort();
             }
-            prevIndex = shuffleOrder.get(prevShufflePos);
-        } else {
-            prevIndex = currentQueueIndex - 1;
-            if (prevIndex < 0) {
-                prevIndex = "PLAYLIST".equals(repeatMode) ? currentQueue.size() - 1 : 0;
-            }
+        } catch (IllegalArgumentException e) {
+            logger.debug("Redirect URI is no valid address: {}", e.getMessage());
         }
-        logger.info("Vorheriger Track: Queue-Index {} → {}", currentQueueIndex, prevIndex);
-        loadTrackFromQueue(prevIndex);
+        if (host == null || "localhost".equalsIgnoreCase(host) || host.startsWith("127.")) {
+            String ip = networkAddressService.getPrimaryIpv4HostAddress();
+            host = ip != null ? ip : "localhost";
+        }
+        return scheme + "://" + host + (port > 0 ? ":" + port : "");
     }
 
-    private void handleRepeatCommand(String mode) {
-        if ("OFF".equals(mode) || "TRACK".equals(mode) || "PLAYLIST".equals(mode)) {
-            repeatMode = mode;
-            updateState(CHANNEL_REPEAT, new StringType(repeatMode));
-            logger.info("Repeat-Modus: {}", repeatMode);
-        }
-    }
+    // -------------------------------------------------------------------------
+    // Channel updates
+    // -------------------------------------------------------------------------
 
-    private void handleShuffleCommand(String cmd) {
-        boolean newShuffle = "ON".equals(cmd);
-        if (newShuffle == shuffleEnabled) return;
-        shuffleEnabled = newShuffle;
-        if (shuffleEnabled && !currentQueue.isEmpty()) {
-            buildShuffleOrder();
-        } else {
-            shuffleOrder.clear();
-        }
-        updateState(CHANNEL_SHUFFLE, shuffleEnabled ? OnOffType.ON : OnOffType.OFF);
-        logger.info("Shuffle: {}", shuffleEnabled ? "ON" : "OFF");
-    }
-
-    private void buildShuffleOrder() {
-        shuffleOrder = new ArrayList<>();
-        for (int i = 0; i < currentQueue.size(); i++) {
-            shuffleOrder.add(i);
-        }
-        Collections.shuffle(shuffleOrder);
-        // Aktuellen Track an Position 0 setzen
-        int pos = shuffleOrder.indexOf(currentQueueIndex);
-        if (pos > 0) {
-            shuffleOrder.remove(pos);
-            shuffleOrder.add(0, currentQueueIndex);
-        }
+    private void updateTrackChannels(SoundCloudTrack track, String streamUrl) {
+        updateState(CHANNEL_TRACK_ID, new StringType(String.valueOf(track.trackId())));
+        updateState(CHANNEL_TITLE, new StringType(track.title()));
+        updateState(CHANNEL_ARTIST, new StringType(track.artist()));
+        updateState(CHANNEL_ARTWORK_URL, new StringType(hqArtwork(track.artworkUrl)));
+        updateState(CHANNEL_DURATION, new DecimalType(track.durationSeconds()));
+        updateState(CHANNEL_STREAM_URL, new StringType(streamUrl));
     }
 
     private void updateQueueChannels() {
-        updateState(CHANNEL_QUEUE_INDEX, new DecimalType(currentQueueIndex + 1));
-        updateState(CHANNEL_QUEUE_SIZE, new DecimalType(currentQueue.size()));
-        updateState(CHANNEL_REPEAT, new StringType(repeatMode));
-        updateState(CHANNEL_SHUFFLE, shuffleEnabled ? OnOffType.ON : OnOffType.OFF);
-    }
-
-    // -------------------------------------------------------------------------
-    // Internal helpers
-    // -------------------------------------------------------------------------
-
-    private void handlePlaybackCommand(String cmd) {
-        switch (cmd) {
-            case "PLAY":
-                SoundCloudTrack track = currentTrack;
-                SoundCloudApiClient client = apiClient;
-                if (track != null && "STOPPED".equals(playbackState) && client != null) {
-                    // Nach STOP läuft auf dem Chromecast nichts mehr: Track mit frischer Stream-URL neu starten
-                    int index = currentQueueIndex;
-                    scheduler.submit(() -> playTrackInternal(client, track, index));
-                } else if (track != null) {
-                    if ("PAUSED".equals(playbackState)) {
-                        router.send(currentChromecastTarget, ChromecastRouter.CC_CONTROL, PlayPauseType.PLAY);
-                    }
-                    playbackState = "PLAYING";
-                    updateState(CHANNEL_PLAYBACK_STATE, new StringType("PLAYING"));
-                    startProgressTimer();
-                }
-                break;
-            case "PAUSE":
-                if (!"PAUSED".equals(playbackState)) {
-                    router.send(currentChromecastTarget, ChromecastRouter.CC_CONTROL, PlayPauseType.PAUSE);
-                }
-                playbackState = "PAUSED";
-                updateState(CHANNEL_PLAYBACK_STATE, new StringType("PAUSED"));
-                stopProgressTimer();
-                break;
-            case "STOP":
-                // Track bleibt geladen (Titel, Cover, Warteschlange), damit PLAY ihn wieder starten kann
-                router.send(currentChromecastTarget, ChromecastRouter.CC_STOP, OnOffType.ON);
-                playbackState = "STOPPED";
-                updateState(CHANNEL_PLAYBACK_STATE, new StringType("STOPPED"));
-                resetProgress();
-                break;
-            case "NEXT":
-                handleNext();
-                break;
-            case "PREVIOUS":
-                handlePrevious();
-                break;
-        }
-    }
-
-    private void handleSeek(String commandStr) {
-        long target;
-        try {
-            target = Long.parseLong(commandStr.trim());
-        } catch (NumberFormatException e) {
-            logger.debug("Seek: ungültiger Wert '{}'", commandStr);
-            return;
-        }
-
-        SoundCloudTrack track = currentTrack;
-        SoundCloudApiClient client = apiClient;
-        if (track == null || client == null) {
-            logger.debug("Seek: kein aktueller Stream");
-            return;
-        }
-
-        elapsedSeconds = (int) target;
-        updateState(CHANNEL_ELAPSED_TIME, new DecimalType(elapsedSeconds));
-        scheduler.submit(() -> sendSeek(client, track.id, target));
-    }
-
-    private void sendSeek(SoundCloudApiClient client, long trackId, long target) {
-        // Die signierten Stream-URLs laufen nach rund einer Stunde ab (SoundCloud antwortet dann mit 403),
-        // daher vor jedem Sprung neu auflösen.
-        try {
-            SoundCloudTrack fresh = client.getTrackV2(trackId);
-            String progressiveUrl = null;
-            try {
-                progressiveUrl = client.resolveProgressiveUrlV2(fresh);
-            } catch (Exception e) {
-                logger.debug("Progressive URL nicht verfügbar: {}", e.getMessage());
+        updateState(CHANNEL_QUEUE_INDEX, new DecimalType(queue.index() + 1));
+        updateState(CHANNEL_QUEUE_SIZE, new DecimalType(queue.size()));
+        updateState(CHANNEL_REPEAT, new StringType(queue.getRepeat().name()));
+        updateState(CHANNEL_SHUFFLE, OnOffType.from(queue.isShuffle()));
+        JsonArray entries = new JsonArray();
+        for (int index : queue.upcoming(MAX_QUEUE_ENTRIES)) {
+            SoundCloudTrack track = queue.get(index);
+            if (track != null) {
+                JsonObject o = toJson(track);
+                o.addProperty("position", index + 1);
+                o.addProperty("current", index == queue.index());
+                entries.add(o);
             }
-            String streamUrl = client.resolveStreamUrlV2(fresh);
-            SoundCloudTrack track = currentTrack;
-            if (track == null || track.id != trackId) {
-                return; // inzwischen wurde ein anderer Titel gestartet
-            }
-            currentProgressiveUrl = progressiveUrl;
-            if (streamUrl != null) {
-                currentStreamUrl = streamUrl;
-            }
-        } catch (Exception e) {
-            logger.warn("Seek: keine neue Stream-URL für Track {}: {}", trackId, e.getMessage());
         }
-
-        String seekUrl = currentProgressiveUrl;
-        String seekType = "mp3";
-        if (seekUrl == null || seekUrl.isEmpty()) {
-            // Fallback auf HLS-Proxy
-            seekUrl = currentStreamUrl;
-            seekType = "hls";
-        }
-        if (seekUrl == null || seekUrl.isEmpty()) {
-            logger.debug("Seek: kein aktueller Stream");
-            return;
-        }
-
-        SoundCloudConfiguration config = getConfigAs(SoundCloudConfiguration.class);
-        String origin = extractOrigin(config.redirectUri);
-
-        // Dateiendung im Pfad, damit der Chromecast das Format erkennt (Servlet nimmt Unterpfade an)
-        String proxyUrl = origin + SEEK_PATH + ("hls".equals(seekType) ? "/seek.m3u8" : "/seek.mp3")
-                + "?url=" + URLEncoder.encode(seekUrl, StandardCharsets.UTF_8)
-                + "&from=" + target
-                + "&type=" + seekType;
-
-        logger.info("Seek: {}s — {}-Proxy", target, seekType);
-        sendToChromecast(proxyUrl);
-    }
-
-    private String extractOrigin(String uri) {
-        try {
-            URI u = URI.create(uri);
-            int port = u.getPort();
-            return u.getScheme() + "://" + u.getHost() + (port > 0 ? ":" + port : "");
-        } catch (Exception e) {
-            // Redirect-URI unbrauchbar: eigene LAN-Adresse von openHAB verwenden
-            String ip = networkAddressService.getPrimaryIpv4HostAddress();
-            return "http://" + (ip != null ? ip : "localhost") + ":8080";
-        }
-    }
-
-    private void applyTrackToChannels(SoundCloudTrack track, String streamUrl) {
-        updateState(CHANNEL_TRACK_ID, new StringType(String.valueOf(track.id)));
-        updateState(CHANNEL_TITLE, new StringType(track.title != null ? track.title : ""));
-        updateState(CHANNEL_ARTIST, new StringType(track.user != null && track.user.username != null ? track.user.username : ""));
-        updateState(CHANNEL_ARTWORK_URL, new StringType(hqArtwork(track.artworkUrl)));
-        updateState(CHANNEL_DURATION, new DecimalType(track.duration / 1000));
-        updateState(CHANNEL_STREAM_URL, new StringType(streamUrl));
-        updateState(CHANNEL_PLAYBACK_STATE, new StringType("PLAYING"));
+        updateState(CHANNEL_QUEUE, new StringType(entries.toString()));
     }
 
     private void refreshChannels() {
-        SoundCloudTrack track = currentTrack;
-        String streamUrl = currentStreamUrl;
-        if (track != null && streamUrl != null) applyTrackToChannels(track, streamUrl);
-        updateState(CHANNEL_PLAYBACK_STATE, new StringType(playbackState));
-        // Neu verlinkte Items sollen Lautstärke/Stumm sofort bekommen, nicht erst bei der nächsten Änderung
-        lastCastVolume = null;
-        lastCastMute = null;
+        synchronized (lock) {
+            SoundCloudTrack track = currentTrack;
+            String streamUrl = currentStreamUrl;
+            if (track != null && streamUrl != null) {
+                updateTrackChannels(track, streamUrl);
+            }
+            updateState(CHANNEL_PLAYBACK_STATE, new StringType(playback.name()));
+            updateState(CHANNEL_ELAPSED_TIME, new DecimalType((int) clock.seconds()));
+            String item = target;
+            if (item != null) {
+                updateState(CHANNEL_CHROMECAST_TARGET, new StringType(item));
+            }
+            // send volume and mute again
+            lastCastVolume = null;
+            lastCastMute = null;
+        }
+        updateQueueChannels();
         syncFromChromecast();
     }
 
     private static String hqArtwork(@Nullable String url) {
-        return (url == null || url.isEmpty()) ? "" : url.replace("-large.", "-t500x500.");
+        return url == null ? "" : url.replace("-large.", "-t500x500.");
     }
 
     private static long parseLong(String value) {
         try {
-            return Long.parseLong(value.trim());
+            return Long.parseLong(value);
         } catch (NumberFormatException e) {
             return -1;
+        }
+    }
+
+    /** Number of a command, with or without unit ("30", "30.0", "30 s"). */
+    private static @Nullable BigDecimal parseNumber(String value) {
+        try {
+            return new BigDecimal(value.split(" ")[0]);
+        } catch (NumberFormatException e) {
+            return null;
         }
     }
 }

@@ -4,25 +4,24 @@
 A community binding that connects openHAB to SoundCloud.  
 Search tracks, view cover art and stream audio directly to a Chromecast — all from a single MainUI widget.
 
-> **Status: Beta (v1.7.1)** — core features are working. Feedback welcome in the openHAB community forum.
+> **Status: Beta (v1.8.0)** — core features are working. Feedback welcome in the openHAB community forum.
 > https://community.openhab.org/t/openhab-soundcloud-binding-new/169324/2
 
 ---
 
-## Features (v1.7.1)
+## Features (v1.8.0)
 
-- **Search** tracks by keyword — results appear instantly in the widget list
-- **Cover art** at 500 × 500 px displayed alongside title and artist
-- **Chromecast playback built into the binding** — select a Chromecast, tap a track; every newly loaded track starts automatically
-- **Pause / Play / Stop, volume and mute** — the binding controls the selected Chromecast directly, no rules or proxy items needed
-- **Volume and mute mirrored back** — changes made on the Chromecast (e.g. in the Google Home app) show up in openHAB within ~2 s
-- **Reliable start** — if the Chromecast first has to launch its cast app, the stream URL is resent automatically after 5 s
-- **Stop keeps the track** — Play after Stop restarts the same track with a fresh stream URL
-- **Seek / 30-second skip** — progressive MP3 range request, or an HLS playlist proxy with CORS headers for Chromecast
-- **Playlist queue** with Next / Previous, auto-advance, repeat (OFF / TRACK / PLAYLIST) and shuffle
-- **Progress bar** and **track counter** (e.g. 3 / 12)
+- **Search** tracks and playlists by keyword — tracks that cannot be played on a Chromecast are hidden
+- **Likes, feed and your own playlists** in the widget, "Play all" for likes and feed
+- **Queue** — see the next tracks, jump to one, add tracks with the plus button; Next / Previous, repeat (OFF / TRACK / PLAYLIST) and shuffle, both kept after a restart
+- **Chromecast playback built into the binding** — select a Chromecast, tap a track; no rules or proxy items needed
+- **Follows the Chromecast** — pause, resume, position, volume and mute changed on the device show up in openHAB; if another app takes over the device, the binding stops instead of taking it back
+- **Reliable start** — if the Chromecast first has to launch its cast app, the stream is sent again after 5 s
+- **Unavailable tracks are skipped** instead of stopping the playlist
+- **Seek** in every track (MP3 and HLS)
+- **No web client ID needed** — the binding reads the current one from soundcloud.com and renews it by itself
 - **OAuth 2.0** — authorise once in the browser, tokens are stored and refreshed automatically
-- **MainUI widget** — now-playing card with search, progress bar and Chromecast selection
+- **MainUI widget** — now-playing card with search, queue, progress bar and Chromecast selection, German and English
 
 ---
 
@@ -47,7 +46,7 @@ No rule engine and no JavaScript Scripting add-on are needed (since v1.6.0).
 
 ### 1. Download the JAR
 
-Download `org.openhab.binding.soundcloud-1.7.1.jar` from the [latest release](https://github.com/pierrecinema/openhab-soundcloud-binding/releases/latest) and copy it to your openHAB `addons/` folder. **Remove older versions of the JAR first.**
+Download `org.openhab.binding.soundcloud-1.8.0.jar` from the [latest release](https://github.com/pierrecinema/openhab-soundcloud-binding/releases/latest) and copy it to your openHAB `addons/` folder. **Remove older versions of the JAR first.**
 
 openHAB detects and loads the bundle automatically — no restart needed. Check **Settings → Bindings** to confirm it appears.
 
@@ -66,8 +65,8 @@ The now-playing card: background follows the cover colours, scrolling title, sea
 ```bash
 git clone https://github.com/pierrecinema/openhab-soundcloud-binding.git
 cd openhab-soundcloud-binding
-mvn clean package -DskipTests
-# copy target/org.openhab.binding.soundcloud-1.7.1.jar to your addons/ folder (remove older versions first)
+mvn clean package
+# copy target/org.openhab.binding.soundcloud-1.8.0.jar to your addons/ folder (remove older versions first)
 ```
 
 ---
@@ -91,15 +90,8 @@ Thing soundcloud:account:myaccount "SoundCloud" [
 | `clientId` | ✅ | Client ID of your app from [soundcloud.com/you/apps](https://soundcloud.com/you/apps) |
 | `clientSecret` | ✅ | Client Secret of your app |
 | `redirectUri` | ✅ | Must match exactly what is registered in your SoundCloud app |
-| `webClientId` | optional | Web client ID used for the search (SoundCloud api-v2). A default is included — see below if SoundCloud rotates it |
+| `webClientId` | advanced | Leave empty. The binding finds the client ID of the SoundCloud web site by itself and renews it when it expires |
 | `playUriItem` | advanced | Leave empty. Only for setups that still forward stream URLs through their own router rule |
-
-**Finding the current web client ID** (only needed if the search stops working):
-
-1. Open soundcloud.com in a desktop browser and press **F12** to open the developer tools
-2. Go to the **Network** tab and type `client_id` into the filter box
-3. Reload the page (F5) and play any track if nothing appears
-4. Click a request to `api-v2.soundcloud.com/...` and copy the 32-character value of the `client_id=` parameter
 
 ### OAuth authorisation
 
@@ -112,6 +104,7 @@ Create `conf/items/soundcloud.items` (or add via the UI):
 ```
 // Player
 String   SC_TrackID       "Track ID"          { channel="soundcloud:account:myaccount:player#track-id" }
+String   SC_PlaylistID    "Playlist ID"       { channel="soundcloud:account:myaccount:player#playlist-id" }
 String   SC_Title         "Title [%s]"        { channel="soundcloud:account:myaccount:player#title" }
 String   SC_Artist        "Artist [%s]"       { channel="soundcloud:account:myaccount:player#artist" }
 String   SC_ArtworkURL    "Cover [%s]"        { channel="soundcloud:account:myaccount:player#artwork-url" }
@@ -122,6 +115,8 @@ String   SC_State         "Status [%s]"       { channel="soundcloud:account:myac
 String   SC_CCTarget      "Chromecast [%s]"   { channel="soundcloud:account:myaccount:player#chromecast-target" }
 Dimmer   SC_Volume        "Volume [%d %%]"    { channel="soundcloud:account:myaccount:player#volume" }
 Switch   SC_Mute          "Mute"              { channel="soundcloud:account:myaccount:player#mute" }
+String   SC_Queue         "Queue"             { channel="soundcloud:account:myaccount:player#queue" }
+String   SC_QueueAdd      "Add to queue"      { channel="soundcloud:account:myaccount:player#queue-add" }
 Number   SC_QueueIndex    "Track [%d]"        { channel="soundcloud:account:myaccount:player#queue-index" }
 Number   SC_QueueSize     "Tracks [%d]"       { channel="soundcloud:account:myaccount:player#queue-size" }
 String   SC_Repeat        "Repeat [%s]"       { channel="soundcloud:account:myaccount:player#repeat" }
@@ -129,7 +124,12 @@ Switch   SC_Shuffle       "Shuffle"           { channel="soundcloud:account:myac
 
 // Search
 String   SC_Query         "Search [%s]"       { channel="soundcloud:account:myaccount:search#query" }
-String   SC_Results       "Results [%s]"      { channel="soundcloud:account:myaccount:search#results" }
+String   SC_Results       "Results"           { channel="soundcloud:account:myaccount:search#results" }
+
+// Likes, feed and playlists
+String   SC_BrowseSource  "Source [%s]"       { channel="soundcloud:account:myaccount:browse#source" }
+String   SC_PlaylistQuery "Playlists [%s]"    { channel="soundcloud:account:myaccount:browse#playlist-query" }
+String   SC_BrowseResults "Browse results"    { channel="soundcloud:account:myaccount:browse#results" }
 ```
 
 ### Chromecasts
@@ -145,7 +145,14 @@ Player Wohnzimmer_Control "Wohnzimmer Control"          { channel="chromecast:ch
 Switch Wohnzimmer_Stop    "Wohnzimmer Stop"             { channel="chromecast:chromecast:abc123:stop" }
 Dimmer Wohnzimmer_Volume  "Wohnzimmer Volume"           { channel="chromecast:chromecast:abc123:volume" }
 Switch Wohnzimmer_Mute    "Wohnzimmer Mute"             { channel="chromecast:chromecast:abc123:mute" }
+
+// Recommended: exact status and position
+Switch Wohnzimmer_Idling  "Wohnzimmer Idling"           { channel="chromecast:chromecast:abc123:idling" }
+String Wohnzimmer_AppId   "Wohnzimmer App ID"           { channel="chromecast:chromecast:abc123:appId" }
+Number:Time Wohnzimmer_Time "Wohnzimmer Time"           { channel="chromecast:chromecast:abc123:currentTime" }
 ```
+
+With `idling`, `appId` and `currentTime` the binding knows the real position and notices when another app takes over the device. Without them it only follows pause and resume.
 
 Selecting a device writes the name of the `playuri` item to `player#chromecast-target`. The binding finds the other items of that Chromecast through the channel links.
 
@@ -171,6 +178,8 @@ The blurred cover fills the background, long titles scroll, the search opens fro
 | `seekPctItem` | | Number item 0–100 for seeking with the progress bar — needs the [seek rule](#seek-rule-optional) |
 | `queueIndexItem`, `queueSizeItem` | | `player#queue-index`, `player#queue-size` (shows "3 / 12") |
 | `shuffleItem`, `repeatItem` | | `player#shuffle`, `player#repeat` |
+| `queueItem`, `queueAddItem` | | `player#queue`, `player#queue-add` (queue list and plus button) |
+| `browseSourceItem`, `playlistQueryItem`, `browseResultsItem`, `playlistIdItem` | | `browse#source`, `browse#playlist-query`, `browse#results`, `player#playlist-id` (likes, feed and playlists — set all four) |
 | `chromecastTag` | | Tag on your Chromecast `playuri` items (default `Chromecast`) |
 
 ### Seek rule (optional)
@@ -188,7 +197,7 @@ By default, picking another Chromecast only changes the target for the next trac
 | Channel | Type | R/W | Description |
 |---------|------|-----|-------------|
 | `player#track-id` | String | RW | Write a track ID to load and play it; reads back the current track ID |
-| `player#playlist-id` | String | W | Write a playlist ID to load it into the queue |
+| `player#playlist-id` | String | W | Write a playlist ID, `LIKES` or `FEED` to load all its tracks into the queue and play them |
 | `player#title` | String | R | Current track title |
 | `player#artist` | String | R | Current track artist / uploader |
 | `player#artwork-url` | String | R | 500×500 px cover art URL |
@@ -199,12 +208,28 @@ By default, picking another Chromecast only changes the target for the next trac
 | `player#chromecast-target` | String | RW | Name of the selected Chromecast `playuri` item |
 | `player#volume` | Dimmer | RW | Volume of the selected Chromecast |
 | `player#mute` | Switch | RW | Mute of the selected Chromecast |
-| `player#queue-index` | Number | R | Current track position in the queue (1-based) |
+| `player#queue` | String | R | Current and next tracks (at most 50) as JSON array: `[{id, title, artist, artwork, duration, position, current}, …]` |
+| `player#queue-add` | String | W | Write a track ID to add it to the end of the queue |
+| `player#queue-index` | Number | RW | Current track position in the queue (1-based); write a number to play that track |
 | `player#queue-size` | Number | R | Total number of tracks in the queue |
 | `player#repeat` | String | RW | OFF / TRACK / PLAYLIST |
 | `player#shuffle` | Switch | RW | Shuffle playback order |
 | `search#query` | String | W | Send a search term |
 | `search#results` | String | R | JSON array: `[{id, title, artist, artwork, duration}, …]` |
+| `browse#source` | String | RW | `LIKES`, `FEED` or `PLAYLISTS` (your own) loads the browse results, `OFF` clears them |
+| `browse#playlist-query` | String | W | Send a term to search playlists |
+| `browse#results` | String | R | JSON array like `search#results`; playlists also have `tracks` (number of tracks), write their `id` to `player#playlist-id` |
+
+---
+
+## Upgrading to v1.8.0
+
+1. Replace the JAR (remove the old one first). Existing things get the new channels automatically; if they do not appear, disable and enable the thing once
+2. Clear the thing parameter `webClientId` if you set one — an expired ID is replaced automatically, but an empty field is simpler
+3. Create the new items (`player#queue`, `player#queue-add`, `browse#…`) and the recommended Chromecast items (`idling`, `appId`, `currentTime`)
+4. Import the new widget and set the new properties. Everything also works without them, the new buttons are then hidden
+
+The thing parameter `chromecastControlItem` was removed, it had no function any more.
 
 ---
 
@@ -240,16 +265,17 @@ The old rule scripts stay in [`openhab-conf/rules`](openhab-conf/rules) for refe
 | v1.6.2  | ✅ done | Seek fetches a fresh stream URL first (signed URLs expire after about an hour, SoundCloud then answers 403) |
 | v1.7.0  | ✅ done | openHAB 5.3 build: Jakarta Servlet 6 / Jetty 12, servlets registered through the OSGi HTTP Whiteboard (no behaviour change). Requires openHAB 5.3 or newer |
 | v1.7.1  | ✅ done | One JAR for openHAB 5.0 to 5.3: javax and jakarta servlets |
-| v1.8.x  | planned | Likes / stream feed — browse your own liked tracks |
+| v1.8.0  | ✅ done | Likes, feed, playlists, queue view, real Chromecast status, automatic web client ID, unavailable tracks skipped, security fixes, automated tests |
 | v2.0.0  | planned | Submit to openHAB add-ons repository |
 
 ---
 
 ## Known limitations
 
-- Stream URLs are time-limited by SoundCloud; reloading the track (or Play after Stop) generates a fresh URL
-- The playback state reflects the binding, not the Chromecast — if another app takes over the Chromecast, the state may still show PLAYING
-- The search uses SoundCloud's web API (api-v2); if SoundCloud rotates the web client ID, update `webClientId` (see [Thing](#thing))
+- Some tracks are only offered encrypted by SoundCloud and cannot be played on a Chromecast. The search hides them, a playlist skips them
+- Seeking in HLS tracks starts at the beginning of a segment, up to 10 s before the chosen position
+- Likes and feed load the first page that SoundCloud delivers, not the complete history
+- The search and the streams use SoundCloud's undocumented web API (api-v2), changes there can break the binding at any time
 
 ---
 

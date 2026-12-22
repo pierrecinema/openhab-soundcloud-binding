@@ -32,6 +32,7 @@ public class SoundCloudHandlerFactory extends BaseThingHandlerFactory {
     private final NetworkAddressService networkAddressService;
     private final ItemChannelLinkRegistry linkRegistry;
     private final ItemRegistry itemRegistry;
+    private final SoundCloudServlets servlets = new SoundCloudServlets();
 
     @Activate
     public SoundCloudHandlerFactory(@Reference StorageService storageService,
@@ -55,7 +56,7 @@ public class SoundCloudHandlerFactory extends BaseThingHandlerFactory {
     protected @Nullable ThingHandler createHandler(Thing thing) {
         if (THING_TYPE_ACCOUNT.equals(thing.getThingTypeUID())) {
             return new SoundCloudHandler(thing, storageService, eventPublisher, networkAddressService,
-                    new ChromecastRouter(linkRegistry, itemRegistry, eventPublisher));
+                    new ChromecastRouter(linkRegistry, itemRegistry, eventPublisher), servlets);
         }
         return null;
     }

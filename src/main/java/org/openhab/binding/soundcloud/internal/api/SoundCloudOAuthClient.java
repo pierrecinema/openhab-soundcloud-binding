@@ -28,12 +28,17 @@ public class SoundCloudOAuthClient {
             .connectTimeout(Duration.ofSeconds(10))
             .build();
 
-    /** Returns the URL the user must open in a browser to authorize the app. */
-    public String buildAuthorizationUrl(String clientId, String redirectUri) {
+    /**
+     * Returns the URL the user must open in a browser to authorize the app.
+     *
+     * @param state random value that SoundCloud sends back, it identifies the thing
+     */
+    public String buildAuthorizationUrl(String clientId, String redirectUri, String state) {
         return AUTH_URL
                 + "?client_id="    + encode(clientId)
                 + "&redirect_uri=" + encode(redirectUri)
-                + "&response_type=code";
+                + "&response_type=code"
+                + "&state="        + encode(state);
     }
 
     /** Exchanges a one-time authorization code for access + refresh tokens. */
@@ -75,8 +80,8 @@ public class SoundCloudOAuthClient {
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
 
         if (response.statusCode() != 200) {
-            throw new IOException("Token request failed: HTTP "
-                    + response.statusCode() + " — " + response.body());
+            throw new SoundCloudApiException(response.statusCode(),
+                    "Token request failed: HTTP " + response.statusCode() + " " + response.body());
         }
         return gson.fromJson(response.body(), SoundCloudTokenResponse.class);
     }

@@ -14,10 +14,11 @@
         <channel-groups>
             <channel-group id="player" typeId="player"/>
             <channel-group id="search" typeId="search"/>
+            <channel-group id="browse" typeId="browse"/>
         </channel-groups>
 
         <properties>
-            <property name="thingTypeVersion">1</property>
+            <property name="thingTypeVersion">2</property>
         </properties>
 
         <config-description>
@@ -36,17 +37,13 @@
             </parameter>
             <parameter name="webClientId" type="text" required="false">
                 <label>Web Client ID</label>
-                <description>SoundCloud internal web client_id used for search (api-v2). Default works until SoundCloud rotates it.</description>
-                <default>gxPRNsEq7CDD7Wvem4iymWOq3YfU7KS8</default>
+                <description>Client ID of the SoundCloud web site, used for search and streams. Leave empty: the binding reads the current one from soundcloud.com and renews it when SoundCloud replaces it.</description>
+                <advanced>true</advanced>
             </parameter>
             <parameter name="playUriItem" type="text" required="false">
                 <label>Chromecast Play-URI Item</label>
                 <description>Leave empty (recommended): the binding sends stream URLs directly to the selected Chromecast. Only set it (e.g. SC_CC_PlayURI) if you still forward URLs through your own router rule.</description>
                 <advanced>true</advanced>
-            </parameter>
-            <parameter name="chromecastControlItem" type="text" required="false">
-                <label>Chromecast Control Item</label>
-                <description>Name des Player-Items, das mit dem control-Kanal des Chromecasts verknüpft ist (z.B. BuroCast_Media_Control). Wird für FASTFORWARD/REWIND Seek verwendet.</description>
             </parameter>
         </config-description>
     </thing-type>
@@ -74,6 +71,8 @@
             <channel id="queue-size"         typeId="queue-size"/>
             <channel id="repeat"             typeId="repeat"/>
             <channel id="shuffle"            typeId="shuffle"/>
+            <channel id="queue"              typeId="queue"/>
+            <channel id="queue-add"          typeId="queue-add"/>
         </channels>
     </channel-group-type>
 
@@ -83,6 +82,16 @@
         <channels>
             <channel id="query"   typeId="search-query"/>
             <channel id="results" typeId="search-results"/>
+        </channels>
+    </channel-group-type>
+
+    <channel-group-type id="browse">
+        <label>Browse</label>
+        <description>Your likes, feed and playlists, and playlist search</description>
+        <channels>
+            <channel id="source"         typeId="browse-source"/>
+            <channel id="playlist-query" typeId="playlist-query"/>
+            <channel id="results"        typeId="browse-results"/>
         </channels>
     </channel-group-type>
 
@@ -99,7 +108,7 @@
     <channel-type id="playlist-id">
         <item-type>String</item-type>
         <label>Playlist ID</label>
-        <description>Write a SoundCloud playlist ID to load its first track</description>
+        <description>Write a SoundCloud playlist ID, LIKES or FEED to load all its tracks into the queue and play them</description>
         <state pattern="%s"/>
     </channel-type>
 
@@ -134,7 +143,7 @@
     <channel-type id="elapsed-time">
         <item-type>Number</item-type>
         <label>Elapsed Time</label>
-        <description>Elapsed playback time in seconds — updates every second while playing. Send a Number to seek (requires chromecastControlItem configured).</description>
+        <description>Elapsed playback time in seconds — updates every second while playing. Send a number to seek.</description>
         <state pattern="%.0f s"/>
     </channel-type>
 
@@ -142,8 +151,7 @@
         <item-type>String</item-type>
         <label>Stream URL</label>
         <description>
-            Direct MP3 stream URL. Use in a rule to send it to a Chromecast:
-            ChromeCast_MediaUri.sendCommand(SoundCloud_StreamURL.state.toString)
+            Stream URL of the current track (HLS or MP3). The binding sends it to the selected Chromecast itself.
         </description>
         <state readOnly="true" pattern="%s"/>
     </channel-type>
@@ -151,7 +159,7 @@
     <channel-type id="playback-state">
         <item-type>String</item-type>
         <label>Playback State</label>
-        <description>Current state. Send PLAY, PAUSE or STOP as command.</description>
+        <description>Current state, follows the Chromecast. Send PLAY, PAUSE, STOP, NEXT or PREVIOUS as command.</description>
         <state pattern="%s">
             <options>
                 <option value="PLAYING">Playing</option>
@@ -183,8 +191,8 @@
     <channel-type id="queue-index">
         <item-type>Number</item-type>
         <label>Queue Position</label>
-        <description>Current track position in the queue (1-based). Read-only — use NEXT/PREVIOUS on playback-state to navigate.</description>
-        <state readOnly="true" pattern="%.0f"/>
+        <description>Current track position in the queue (1-based). Send a number to play this track of the queue.</description>
+        <state pattern="%.0f"/>
     </channel-type>
 
     <channel-type id="queue-size">
@@ -212,6 +220,55 @@
         <label>Shuffle</label>
         <description>Shuffle playback order within the queue.</description>
         <state pattern="%s"/>
+    </channel-type>
+
+    <channel-type id="queue">
+        <item-type>String</item-type>
+        <label>Queue</label>
+        <description>
+            Current and next tracks in play order (at most 50) as JSON array:
+            [{id, title, artist, artwork, duration, position, current}, …]
+        </description>
+        <state readOnly="true" pattern="%s"/>
+    </channel-type>
+
+    <channel-type id="queue-add">
+        <item-type>String</item-type>
+        <label>Add to Queue</label>
+        <description>Write a SoundCloud track ID to add it to the end of the queue</description>
+        <state pattern="%s"/>
+    </channel-type>
+
+    <channel-type id="browse-source">
+        <item-type>String</item-type>
+        <label>Browse Source</label>
+        <description>Send LIKES, FEED or PLAYLISTS to load your liked tracks, your feed or your playlists into the browse results. SEARCH shows the results of the playlist search, OFF clears them.</description>
+        <state pattern="%s">
+            <options>
+                <option value="LIKES">My likes</option>
+                <option value="FEED">My feed</option>
+                <option value="PLAYLISTS">My playlists</option>
+                <option value="SEARCH">Playlist search</option>
+                <option value="OFF">Off</option>
+            </options>
+        </state>
+    </channel-type>
+
+    <channel-type id="playlist-query">
+        <item-type>String</item-type>
+        <label>Playlist Search</label>
+        <description>Send a search term to find playlists on SoundCloud (results appear in the browse results)</description>
+        <state pattern="%s"/>
+    </channel-type>
+
+    <channel-type id="browse-results">
+        <item-type>String</item-type>
+        <label>Browse Results</label>
+        <description>
+            JSON array of tracks or playlists: [{id, title, artist, artwork, duration, tracks}, …].
+            Only playlists have the number of tracks, write their id to the playlist ID channel.
+        </description>
+        <state readOnly="true" pattern="%s"/>
     </channel-type>
 
     <channel-type id="search-query">

@@ -5,6 +5,7 @@ import java.util.Set;
 
 import org.eclipse.jdt.annotation.NonNullByDefault;
 import org.eclipse.jdt.annotation.Nullable;
+import org.openhab.binding.soundcloud.internal.player.CastMonitor;
 import org.openhab.core.events.EventPublisher;
 import org.openhab.core.items.Item;
 import org.openhab.core.items.ItemNotFoundException;
@@ -19,11 +20,10 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Leitet Befehle an den gewählten Chromecast weiter (ersetzt die frühere Router-Regel).
+ * Sends commands to the selected Chromecast and reads its state.
  *
- * Das Ziel ist der Name des Play-URI-Items des Chromecasts (Channel chromecast-target). Über dessen
- * Channel-Link wird das Chromecast-Thing ermittelt; die übrigen Items (control, stop, volume, mute)
- * werden über die Links der gleichnamigen Channels dieses Things gefunden.
+ * The target is the name of the playuri item of the Chromecast (channel chromecast-target). Its channel link leads to
+ * the Chromecast thing, the other items are found through the links of the channels of this thing.
  */
 @NonNullByDefault
 public class ChromecastRouter {
@@ -33,6 +33,10 @@ public class ChromecastRouter {
     public static final String CC_STOP = "stop";
     public static final String CC_VOLUME = "volume";
     public static final String CC_MUTE = "mute";
+    // optional, they make the playback state exact
+    public static final String CC_IDLING = "idling";
+    public static final String CC_APP_ID = "appId";
+    public static final String CC_CURRENT_TIME = "currentTime";
 
     private final Logger logger = LoggerFactory.getLogger(ChromecastRouter.class);
     private final ItemChannelLinkRegistry linkRegistry;
@@ -46,7 +50,7 @@ public class ChromecastRouter {
         this.eventPublisher = eventPublisher;
     }
 
-    /** Chromecast-Thing hinter dem Ziel-Item, oder null wenn das Item nicht verlinkt ist. */
+    /** Chromecast thing behind the target item, or null if the item is not linked. */
     public @Nullable ThingUID resolveThing(@Nullable String targetItem) {
         if (targetItem == null || targetItem.isBlank()) {
             return null;
@@ -55,7 +59,7 @@ public class ChromecastRouter {
         return it.hasNext() ? it.next().getThingUID() : null;
     }
 
-    /** Item, das mit dem Channel {@code channelId} des Chromecasts verlinkt ist. */
+    /** Item linked to the channel {@code channelId} of the Chromecast. */
     public @Nullable String resolveItem(@Nullable String targetItem, String channelId) {
         if (CC_PLAYURI.equals(channelId) && targetItem != null && !targetItem.isBlank()) {
             return targetItem;
@@ -68,11 +72,11 @@ public class ChromecastRouter {
         return names.isEmpty() ? null : names.iterator().next();
     }
 
-    /** Schickt einen Befehl an das passende Item des gewählten Chromecasts. */
+    /** Sends a command to the matching item of the selected Chromecast. */
     public boolean send(@Nullable String targetItem, String channelId, Command command) {
         String itemName = resolveItem(targetItem, channelId);
         if (itemName == null) {
-            logger.debug("Kein Item für Chromecast-Channel '{}' (Ziel {})", channelId, targetItem);
+            logger.debug("No item for Chromecast channel '{}' (target {})", channelId, targetItem);
             return false;
         }
         eventPublisher.post(ItemEventFactory.createCommandEvent(itemName, command));
@@ -80,7 +84,7 @@ public class ChromecastRouter {
         return true;
     }
 
-    /** Aktueller Zustand des passenden Chromecast-Items, oder null. */
+    /** Current state of the matching Chromecast item, or null. */
     public @Nullable State state(@Nullable String targetItem, String channelId) {
         String itemName = resolveItem(targetItem, channelId);
         if (itemName == null) {
@@ -92,5 +96,11 @@ public class ChromecastRouter {
         } catch (ItemNotFoundException e) {
             return null;
         }
+    }
+
+    /** Playback state of the selected Chromecast as far as its channels are linked to items. */
+    public CastMonitor.Snapshot snapshot(@Nullable String targetItem) {
+        return new CastMonitor.Snapshot(state(targetItem, CC_CONTROL), state(targetItem, CC_IDLING),
+                state(targetItem, CC_APP_ID), state(targetItem, CC_CURRENT_TIME));
     }
 }

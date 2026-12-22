@@ -25,8 +25,8 @@ jobs:
           distribution: 'temurin'
           cache: maven
 
-      - name: Build JAR
-        run: mvn clean package -DskipTests
+      - name: Test and build JAR
+        run: mvn -B clean package
 
       - name: Upload JAR to release
         uses: softprops/action-gh-release@v2

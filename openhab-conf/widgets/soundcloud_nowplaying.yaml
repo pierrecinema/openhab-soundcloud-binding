@@ -91,6 +91,18 @@ props:
       type: TEXT
       context: item
       groupName: player
+    - name: queueItem
+      label: Queue
+      description: String item → player#queue (shows the next tracks)
+      type: TEXT
+      context: item
+      groupName: player
+    - name: queueAddItem
+      label: Add to queue
+      description: String item → player#queue-add (plus button in the lists)
+      type: TEXT
+      context: item
+      groupName: player
     - name: queryItem
       label: Search query
       description: String item → search#query
@@ -105,6 +117,30 @@ props:
       context: item
       groupName: search
       required: true
+    - name: browseSourceItem
+      label: Browse source
+      description: String item → browse#source (shows likes, feed and playlists)
+      type: TEXT
+      context: item
+      groupName: search
+    - name: playlistQueryItem
+      label: Playlist search
+      description: String item → browse#playlist-query
+      type: TEXT
+      context: item
+      groupName: search
+    - name: browseResultsItem
+      label: Browse results
+      description: String item → browse#results
+      type: TEXT
+      context: item
+      groupName: search
+    - name: playlistIdItem
+      label: Playlist ID
+      description: String item → player#playlist-id (needed to play playlists)
+      type: TEXT
+      context: item
+      groupName: search
     - name: targetItem
       label: Chromecast target
       description: String item → player#chromecast-target
@@ -153,6 +189,9 @@ config:
     .sc-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 10px; background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.25); color: white !important; font-size: 13px; }
     .sc-chip.sc-sel { background: rgba(255,255,255,0.85); color: #222 !important; }
     .sc-row { display: flex !important; align-items: center; gap: 12px; padding: 6px 4px; border-radius: 8px; color: white !important; text-align: left; }
+    .sc-line { display: flex; align-items: center; gap: 4px; }
+    .sc-plus { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; flex: none; border-radius: 50%; color: white !important; }
+    .sc-plus:hover { background: rgba(255,255,255,0.12); }
     .sc-row:hover { background: rgba(255,255,255,0.12); }
     .sc-search input { width: 100%; color: white !important; caret-color: white; background: rgba(255,255,255,0.12) !important; border: 1px solid rgba(255,255,255,0.35) !important; border-radius: 10px; padding: 8px 12px; font-size: 15px; outline: none; }
     .sc-search input::placeholder { color: rgba(255,255,255,0.6); }
@@ -227,6 +266,16 @@ slots:
                           actionVariableValue: =!vars.showSearch
                       - component: oh-link
                         config:
+                          visible: =!!props.queueItem
+                          class:
+                            - sc-ctrl
+                          iconF7: "=vars.showQueue ? 'xmark' : 'list_bullet'"
+                          iconSize: 22
+                          action: variable
+                          actionVariable: showQueue
+                          actionVariableValue: =!vars.showQueue
+                      - component: oh-link
+                        config:
                           class:
                             - sc-ctrl
                           iconF7: stop_fill
@@ -248,6 +297,52 @@ slots:
               default:
                 - component: div
                   config:
+                    visible: =!!props.browseSourceItem
+                    style:
+                      display: flex
+                      flex-wrap: wrap
+                      gap: 6px
+                      margin-bottom: 10px
+                  slots:
+                    default:
+                      - component: oh-link
+                        config:
+                          class: "=!(props.browseSourceItem && ['LIKES', 'FEED', 'PLAYLISTS', 'SEARCH'].includes('' + @@props.browseSourceItem)) ? 'sc-chip sc-sel' : 'sc-chip'"
+                          text: "=(dayjs.locale().indexOf('de') === 0 ? 'Titel' : 'Tracks')"
+                          action: command
+                          actionItem: =props.browseSourceItem
+                          actionCommand: "OFF"
+                      - component: oh-link
+                        config:
+                          class: "='' + @@props.browseSourceItem === 'SEARCH' ? 'sc-chip sc-sel' : 'sc-chip'"
+                          text: "=(dayjs.locale().indexOf('de') === 0 ? 'Playlists' : 'Playlists')"
+                          action: command
+                          actionItem: =props.browseSourceItem
+                          actionCommand: "SEARCH"
+                      - component: oh-link
+                        config:
+                          class: "='' + @@props.browseSourceItem === 'LIKES' ? 'sc-chip sc-sel' : 'sc-chip'"
+                          text: "=(dayjs.locale().indexOf('de') === 0 ? 'Meine Likes' : 'My likes')"
+                          action: command
+                          actionItem: =props.browseSourceItem
+                          actionCommand: "LIKES"
+                      - component: oh-link
+                        config:
+                          class: "='' + @@props.browseSourceItem === 'FEED' ? 'sc-chip sc-sel' : 'sc-chip'"
+                          text: "=(dayjs.locale().indexOf('de') === 0 ? 'Mein Feed' : 'My feed')"
+                          action: command
+                          actionItem: =props.browseSourceItem
+                          actionCommand: "FEED"
+                      - component: oh-link
+                        config:
+                          class: "='' + @@props.browseSourceItem === 'PLAYLISTS' ? 'sc-chip sc-sel' : 'sc-chip'"
+                          text: "=(dayjs.locale().indexOf('de') === 0 ? 'Meine Playlists' : 'My playlists')"
+                          action: command
+                          actionItem: =props.browseSourceItem
+                          actionCommand: "PLAYLISTS"
+                - component: div
+                  config:
+                    visible: "=!(props.browseSourceItem && ['LIKES', 'FEED', 'PLAYLISTS', 'SEARCH'].includes('' + @@props.browseSourceItem))"
                     style:
                       display: flex
                       align-items: center
@@ -260,20 +355,48 @@ slots:
                             - sc-search
                           item: =props.queryItem
                           type: text
-                          placeholder: "=dayjs.locale().indexOf('de') === 0 ? 'SoundCloud durchsuchen …' : 'Search SoundCloud …'"
+                          placeholder: "=(dayjs.locale().indexOf('de') === 0 ? 'SoundCloud durchsuchen …' : 'Search SoundCloud …')"
                           sendButton: true
                           clearButton: true
                           style:
                             flex: 1
                 - component: div
                   config:
-                    visible: "=('' + @@props.resultsItem) === '[]'"
-                    content: "=dayjs.locale().indexOf('de') === 0 ? 'Keine Treffer' : 'No results'"
+                    visible: "=!!props.browseSourceItem && '' + @@props.browseSourceItem === 'SEARCH'"
+                    style:
+                      display: flex
+                      align-items: center
+                      gap: 6px
+                  slots:
+                    default:
+                      - component: oh-input
+                        config:
+                          class:
+                            - sc-search
+                          item: =props.playlistQueryItem
+                          type: text
+                          placeholder: "=(dayjs.locale().indexOf('de') === 0 ? 'Playlists suchen …' : 'Search playlists …')"
+                          sendButton: true
+                          clearButton: true
+                          style:
+                            flex: 1
+                - component: div
+                  config:
+                    visible: "=!(props.browseSourceItem && ['LIKES', 'FEED', 'PLAYLISTS', 'SEARCH'].includes('' + @@props.browseSourceItem)) && ('' + @@props.resultsItem) === '[]'"
+                    content: "=(dayjs.locale().indexOf('de') === 0 ? 'Keine Einträge' : 'No entries')"
                     style:
                       padding: 10px 4px
                       opacity: 0.8
                 - component: div
                   config:
+                    visible: "=!!(props.browseSourceItem && ['LIKES', 'FEED', 'PLAYLISTS', 'SEARCH'].includes('' + @@props.browseSourceItem)) && ('' + @@props.browseResultsItem) === '[]'"
+                    content: "=(dayjs.locale().indexOf('de') === 0 ? 'Keine Einträge' : 'No entries')"
+                    style:
+                      padding: 10px 4px
+                      opacity: 0.8
+                - component: div
+                  config:
+                    visible: "=!(props.browseSourceItem && ['LIKES', 'FEED', 'PLAYLISTS', 'SEARCH'].includes('' + @@props.browseSourceItem))"
                     style:
                       max-height: 320px
                       overflow-y: auto
@@ -288,28 +411,19 @@ slots:
                           fragment: true
                         slots:
                           default:
-                            - component: oh-link
+                            - component: div
                               config:
                                 class:
-                                  - sc-row
-                                action: command
-                                actionItem: =props.trackIdItem
-                                actionCommand: ='' + loop.r.id
+                                  - sc-line
                               slots:
                                 default:
-                                  - component: div
+                                  - component: oh-link
                                     config:
-                                      style:
-                                        width: 44px
-                                        height: 44px
-                                        flex: none
-                                        border-radius: 6px
-                                        background-color: rgba(255,255,255,0.15)
-                                        background-image: "=loop.r.artwork ? 'url(' + loop.r.artwork + ')' : 'none'"
-                                        background-size: cover
-                                        background-position: center
-                                  - component: div
-                                    config:
+                                      class:
+                                        - sc-row
+                                      action: command
+                                      actionItem: =props.trackIdItem
+                                      actionCommand: ='' + loop.r.id
                                       style:
                                         flex: 1
                                         min-width: 0
@@ -317,25 +431,239 @@ slots:
                                       default:
                                         - component: div
                                           config:
-                                            content: =loop.r.title
                                             style:
-                                              font-weight: 600
-                                              white-space: nowrap
-                                              overflow: hidden
-                                              text-overflow: ellipsis
+                                              width: 44px
+                                              height: 44px
+                                              flex: none
+                                              border-radius: 6px
+                                              background-color: rgba(255,255,255,0.15)
+                                              background-image: "=loop.r.artwork ? 'url(' + loop.r.artwork + ')' : 'none'"
+                                              background-size: cover
+                                              background-position: center
                                         - component: div
                                           config:
-                                            content: "=(loop.r.artist || '') + (loop.r.duration ? '  ·  ' + Math.floor(loop.r.duration / 60) + ' Min' : '')"
                                             style:
-                                              font-size: 12px
-                                              opacity: 0.75
-                                              white-space: pre
-                                              overflow: hidden
-                                              text-overflow: ellipsis
-                                  - component: f7-icon
+                                              flex: 1
+                                              min-width: 0
+                                          slots:
+                                            default:
+                                              - component: div
+                                                config:
+                                                  content: =loop.r.title
+                                                  style:
+                                                    font-weight: 600
+                                                    white-space: nowrap
+                                                    overflow: hidden
+                                                    text-overflow: ellipsis
+                                              - component: div
+                                                config:
+                                                  content: "=(loop.r.artist || '') + (loop.r.duration ? '  ·  ' + Math.floor(loop.r.duration / 60) + ' Min' : '')"
+                                                  style:
+                                                    font-size: 12px
+                                                    opacity: 0.75
+                                                    white-space: pre
+                                                    overflow: hidden
+                                                    text-overflow: ellipsis
+                                        - component: f7-icon
+                                          config:
+                                            f7: play_circle
+                                            size: 26
+                                  - component: oh-link
                                     config:
-                                      f7: play_circle
-                                      size: 26
+                                      visible: =!!props.queueAddItem
+                                      class:
+                                        - sc-plus
+                                      iconF7: plus
+                                      iconSize: 20
+                                      action: command
+                                      actionItem: =props.queueAddItem
+                                      actionCommand: ='' + loop.r.id
+                - component: oh-link
+                  config:
+                    visible: "=!!props.playlistIdItem && ['LIKES', 'FEED'].includes('' + @@props.browseSourceItem) && ('' + @@props.browseResultsItem).length > 2"
+                    class:
+                      - sc-chip
+                    iconF7: play_fill
+                    iconSize: 14
+                    text: "=(dayjs.locale().indexOf('de') === 0 ? 'Alle abspielen' : 'Play all')"
+                    action: command
+                    actionItem: =props.playlistIdItem
+                    actionCommand: ='' + @@props.browseSourceItem
+                - component: div
+                  config:
+                    visible: "=!!(props.browseSourceItem && ['LIKES', 'FEED', 'PLAYLISTS', 'SEARCH'].includes('' + @@props.browseSourceItem))"
+                    style:
+                      max-height: 320px
+                      overflow-y: auto
+                      margin-top: 6px
+                  slots:
+                    default:
+                      - component: oh-repeater
+                        config:
+                          for: r
+                          sourceType: array
+                          in: "=('' + @@props.browseResultsItem).indexOf('[') === 0 ? JSON.parse(@@props.browseResultsItem) : []"
+                          fragment: true
+                        slots:
+                          default:
+                            - component: div
+                              config:
+                                class:
+                                  - sc-line
+                              slots:
+                                default:
+                                  - component: oh-link
+                                    config:
+                                      class:
+                                        - sc-row
+                                      action: command
+                                      actionItem: "=loop.r.tracks >= 0 ? props.playlistIdItem : props.trackIdItem"
+                                      actionCommand: ='' + loop.r.id
+                                      style:
+                                        flex: 1
+                                        min-width: 0
+                                    slots:
+                                      default:
+                                        - component: div
+                                          config:
+                                            style:
+                                              width: 44px
+                                              height: 44px
+                                              flex: none
+                                              border-radius: 6px
+                                              background-color: rgba(255,255,255,0.15)
+                                              background-image: "=loop.r.artwork ? 'url(' + loop.r.artwork + ')' : 'none'"
+                                              background-size: cover
+                                              background-position: center
+                                        - component: div
+                                          config:
+                                            style:
+                                              flex: 1
+                                              min-width: 0
+                                          slots:
+                                            default:
+                                              - component: div
+                                                config:
+                                                  content: =loop.r.title
+                                                  style:
+                                                    font-weight: 600
+                                                    white-space: nowrap
+                                                    overflow: hidden
+                                                    text-overflow: ellipsis
+                                              - component: div
+                                                config:
+                                                  content: "=(loop.r.artist || '') + (loop.r.tracks >= 0 ? '  ·  ' + loop.r.tracks + (dayjs.locale().indexOf('de') === 0 ? ' Titel' : ' tracks') : (loop.r.duration ? '  ·  ' + Math.floor(loop.r.duration / 60) + ' Min' : ''))"
+                                                  style:
+                                                    font-size: 12px
+                                                    opacity: 0.75
+                                                    white-space: pre
+                                                    overflow: hidden
+                                                    text-overflow: ellipsis
+                                        - component: f7-icon
+                                          config:
+                                            f7: "=loop.r.tracks >= 0 ? 'music_note_list' : 'play_circle'"
+                                            size: 26
+                                  - component: oh-link
+                                    config:
+                                      visible: "=!!props.queueAddItem && !(loop.r.tracks >= 0)"
+                                      class:
+                                        - sc-plus
+                                      iconF7: plus
+                                      iconSize: 20
+                                      action: command
+                                      actionItem: =props.queueAddItem
+                                      actionCommand: ='' + loop.r.id
+          # Queue
+          - component: div
+            config:
+              visible: "=vars.showQueue === true && !!props.queueItem"
+              style:
+                width: 100%
+                background: rgba(0,0,0,0.35)
+                border-radius: 14px
+                padding: 10px
+                box-sizing: border-box
+            slots:
+              default:
+                - component: div
+                  config:
+                    content: "=(dayjs.locale().indexOf('de') === 0 ? 'Warteschlange' : 'Queue')"
+                    style:
+                      font-weight: 600
+                - component: div
+                  config:
+                    visible: true
+                    style:
+                      max-height: 320px
+                      overflow-y: auto
+                      margin-top: 6px
+                  slots:
+                    default:
+                      - component: oh-repeater
+                        config:
+                          for: q
+                          sourceType: array
+                          in: "=('' + @@props.queueItem).indexOf('[') === 0 ? JSON.parse(@@props.queueItem) : []"
+                          fragment: true
+                        slots:
+                          default:
+                            - component: div
+                              config:
+                                class:
+                                  - sc-line
+                              slots:
+                                default:
+                                  - component: oh-link
+                                    config:
+                                      class:
+                                        - sc-row
+                                      action: command
+                                      actionItem: =props.queueIndexItem
+                                      actionCommand: ='' + loop.q.position
+                                      style:
+                                        flex: 1
+                                        min-width: 0
+                                    slots:
+                                      default:
+                                        - component: div
+                                          config:
+                                            style:
+                                              width: 44px
+                                              height: 44px
+                                              flex: none
+                                              border-radius: 6px
+                                              background-color: rgba(255,255,255,0.15)
+                                              background-image: "=loop.q.artwork ? 'url(' + loop.q.artwork + ')' : 'none'"
+                                              background-size: cover
+                                              background-position: center
+                                        - component: div
+                                          config:
+                                            style:
+                                              flex: 1
+                                              min-width: 0
+                                          slots:
+                                            default:
+                                              - component: div
+                                                config:
+                                                  content: =loop.q.title
+                                                  style:
+                                                    font-weight: 600
+                                                    white-space: nowrap
+                                                    overflow: hidden
+                                                    text-overflow: ellipsis
+                                              - component: div
+                                                config:
+                                                  content: "=(loop.q.artist || '') + (loop.q.duration ? '  ·  ' + Math.floor(loop.q.duration / 60) + ' Min' : '')"
+                                                  style:
+                                                    font-size: 12px
+                                                    opacity: 0.75
+                                                    white-space: pre
+                                                    overflow: hidden
+                                                    text-overflow: ellipsis
+                                        - component: f7-icon
+                                          config:
+                                            f7: "=loop.q.current ? 'speaker_2_fill' : 'play_circle'"
+                                            size: 26
           # Cover
           - component: div
             config:
