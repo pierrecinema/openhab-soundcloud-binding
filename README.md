@@ -162,7 +162,15 @@ Selecting a device writes the name of the `playuri` item to `player#chromecast-t
 
 ### Widget properties (`soundcloud_nowplaying`)
 
-The blurred cover fills the background, long titles scroll, the search opens from the magnifier icon (Enter or ✓ searches, tapping a result loads and plays it), the progress bar is seekable and the selected Chromecast is shown in a dropdown below the volume slider — tap it to pick another device. If you placed an older widget on your pages, check that the property is called `targetItem` (formerly `chromecastTargetItem`) and that `volumeItem` / `muteItem` are set.
+The blurred cover fills the background, long titles scroll, the search opens from the button below the status (Enter or ✓ searches, tapping a result loads and plays it), the progress bar is seekable and the selected Chromecast is shown in a dropdown below the volume slider — tap it to pick another device. If you placed an older widget on your pages, check that the property is called `targetItem` (formerly `chromecastTargetItem`) and that `volumeItem` / `muteItem` are set.
+
+**Where to find the new functions in the widget**
+
+- Button **Search · Likes · Playlists** below the status: tabs for tracks, playlists, my likes, my feed and my playlists. "Play all" plays all your likes or the feed
+- **+** at the end of a track in these lists: adds the track to the end of the queue
+- Button **Queue**: shows the next tracks, tap one to jump to it
+
+The likes, feed and playlist tabs, the + and the queue button only appear when the widget properties `browseSourceItem`, `playlistQueryItem`, `browseResultsItem`, `playlistIdItem`, `queueItem` and `queueAddItem` are set. After importing the widget, reload the page (in the app: close and reopen it).
 
 | Property | Required | Item |
 |----------|----------|------|

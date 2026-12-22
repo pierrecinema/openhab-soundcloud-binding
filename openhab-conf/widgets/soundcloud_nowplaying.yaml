@@ -188,10 +188,12 @@ config:
     .sc-ctrl:hover { background: rgba(255,255,255,0.12); }
     .sc-chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 10px; background: rgba(255,255,255,0.14); border: 1px solid rgba(255,255,255,0.25); color: white !important; font-size: 13px; }
     .sc-chip.sc-sel { background: rgba(255,255,255,0.85); color: #222 !important; }
+    .sc-tab { display: flex; align-items: center; justify-content: center; gap: 8px; flex: 1 1 auto; padding: 9px 14px; border-radius: 12px; background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.25); color: white !important; font-size: 14px; font-weight: 600; white-space: nowrap; }
+    .sc-tab.sc-sel { background: rgba(255,255,255,0.85); color: #222 !important; text-shadow: none; }
     .sc-row { display: flex !important; align-items: center; gap: 12px; padding: 6px 4px; border-radius: 8px; color: white !important; text-align: left; }
     .sc-line { display: flex; align-items: center; gap: 4px; }
-    .sc-plus { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; flex: none; border-radius: 50%; color: white !important; }
-    .sc-plus:hover { background: rgba(255,255,255,0.12); }
+    .sc-plus { display: flex; align-items: center; justify-content: center; width: 40px; height: 40px; flex: none; border-radius: 50%; color: white !important; background: rgba(255,255,255,0.18); }
+    .sc-plus:hover { background: rgba(255,255,255,0.3); }
     .sc-row:hover { background: rgba(255,255,255,0.12); }
     .sc-search input { width: 100%; color: white !important; caret-color: white; background: rgba(255,255,255,0.12) !important; border: 1px solid rgba(255,255,255,0.35) !important; border-radius: 10px; padding: 8px 12px; font-size: 15px; outline: none; }
     .sc-search input::placeholder { color: rgba(255,255,255,0.6); }
@@ -259,30 +261,40 @@ slots:
                         config:
                           class:
                             - sc-ctrl
-                          iconF7: "=vars.showSearch ? 'xmark' : 'search'"
-                          iconSize: 22
-                          action: variable
-                          actionVariable: showSearch
-                          actionVariableValue: =!vars.showSearch
-                      - component: oh-link
-                        config:
-                          visible: =!!props.queueItem
-                          class:
-                            - sc-ctrl
-                          iconF7: "=vars.showQueue ? 'xmark' : 'list_bullet'"
-                          iconSize: 22
-                          action: variable
-                          actionVariable: showQueue
-                          actionVariableValue: =!vars.showQueue
-                      - component: oh-link
-                        config:
-                          class:
-                            - sc-ctrl
                           iconF7: stop_fill
                           iconSize: 20
                           action: command
                           actionItem: =props.stateItem
                           actionCommand: STOP
+          # Buttons for search / likes / playlists and the queue
+          - component: div
+            config:
+              style:
+                display: flex
+                flex-wrap: wrap
+                gap: 8px
+                width: 100%
+            slots:
+              default:
+                - component: oh-link
+                  config:
+                    class: "=vars.showSearch === true ? 'sc-tab sc-sel' : 'sc-tab'"
+                    iconF7: "=vars.showSearch === true ? 'xmark' : 'search'"
+                    iconSize: 18
+                    text: "=props.browseSourceItem ? (dayjs.locale().indexOf('de') === 0 ? 'Suche · Likes · Playlists' : 'Search · Likes · Playlists') : (dayjs.locale().indexOf('de') === 0 ? 'Suche' : 'Search')"
+                    action: variable
+                    actionVariable: showSearch
+                    actionVariableValue: =!vars.showSearch
+                - component: oh-link
+                  config:
+                    visible: =!!props.queueItem
+                    class: "=vars.showQueue === true ? 'sc-tab sc-sel' : 'sc-tab'"
+                    iconF7: "=vars.showQueue === true ? 'xmark' : 'list_bullet'"
+                    iconSize: 18
+                    text: "=(dayjs.locale().indexOf('de') === 0 ? 'Warteschlange' : 'Queue')"
+                    action: variable
+                    actionVariable: showQueue
+                    actionVariableValue: =!vars.showQueue
           # Search
           - component: div
             config:
